@@ -218,17 +218,18 @@ html.tv-mode body { overflow-x: hidden; }
 /* 所有可聚焦元素：去掉浏览器默认虚线，统一用发光描边 */
 html.tv-mode :is(a, button, input, select, textarea, [tabindex], [data-tv-focusable]):focus {
   outline: none;
-  box-shadow: 0 0 0 3px rgba(0, 184, 230, 0.95), 0 0 22px 4px rgba(0, 184, 230, 0.55);
+  /* 焦点环：冷白描边 + 香槟金辉光，与播放器/音乐页同一套强调体系 */
+  box-shadow: 0 0 0 3px rgba(232, 238, 248, 0.92), 0 0 24px 4px rgba(200, 169, 106, 0.42);
   border-radius: 8px;
   position: relative;
   z-index: 2;
   /* 电视上没有 hover，焦点态即「悬停态」：微微放大以强化位置感 */
-  transform: scale(1.04);
-  transition: transform 120ms ease-out, box-shadow 120ms ease-out;
+  transform: scale(1.035);
+  transition: transform 160ms cubic-bezier(0.22, 0.61, 0.36, 1), box-shadow 160ms ease-out;
 }
-html.tv-mode :is(a, button, [data-tv-focusable]) { transition: transform 120ms ease-out, box-shadow 120ms ease-out; }
+html.tv-mode :is(a, button, [data-tv-focusable]) { transition: transform 160ms cubic-bezier(0.22, 0.61, 0.36, 1), box-shadow 160ms ease-out; }
 html.tv-mode :is(a, button, [data-tv-focusable]):focus-visible {
-  box-shadow: 0 0 0 3px rgba(255, 60, 120, 0.9), 0 0 26px 6px rgba(255, 60, 120, 0.45);
+  box-shadow: 0 0 0 3px rgba(200, 169, 106, 0.95), 0 0 26px 6px rgba(200, 169, 106, 0.35);
 }
 /* 播放器内的控制按钮不放大，避免遮住画面 */
 html.tv-mode .art-video-player :focus { transform: none; }
@@ -241,6 +242,15 @@ html.tv-mode .tv-card-grid {
   /* 电视宽屏下卡片更多列、更大封面 */
   grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
   gap: 1rem;
+}
+@media (min-width: 1600px) {
+  html.tv-mode .tv-card-grid { grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr)); gap: 1.25rem; }
+}
+/* 三端卡片统一质感：圆角 + 极低强度渐变底 + 克制阴影（与番剧/首页卡片同一语言） */
+html.tv-mode .tv-card-grid > *,
+html.tv-mode .episode-grid button {
+  border-radius: 0.75rem;
+  border-color: rgba(232, 238, 248, 0.14);
 }
 html.tv-mode .tv-scroll-row {
   display: flex;
@@ -261,7 +271,7 @@ html.tv-mode .tv-music-stage { display: grid; grid-template-columns: minmax(0, 1
   z-index: 90; display: flex; gap: 1.25rem; align-items: center;
   padding: 0.75rem 1.5rem; border-radius: 9999px;
   background: rgba(11, 16, 26, 0.92); color: #e6f2ff; font-size: 1rem;
-  border: 1px solid rgba(0, 184, 230, 0.35); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+  border: 1px solid rgba(200, 169, 106, 0.28); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
   animation: tv-hint-in 240ms ease-out;
 }
 .tv-remote-hint kbd {
@@ -286,14 +296,14 @@ html.tv-mode:has(.tv-topbar) body { padding-top: 4.75rem; }
   position: fixed; inset: 0 0 auto 0; z-index: 70; display: flex; align-items: center; gap: 0.5rem;
   height: 4.25rem; padding: 0 2.5rem;
   background: linear-gradient(180deg, rgba(11, 16, 26, 0.96), rgba(11, 16, 26, 0.72));
-  backdrop-filter: blur(12px); border-bottom: 1px solid rgba(0, 184, 230, 0.18);
+  backdrop-filter: blur(12px); border-bottom: 1px solid rgba(232, 238, 248, 0.12);
 }
 .tv-topbar-logo { width: 2rem; height: 2rem; border-radius: 0.5rem; margin-right: 0.75rem; }
 .tv-topbar-item {
-  padding: 0.6rem 1.4rem; border-radius: 9999px; font-size: 1.15rem; color: #8599b2;
+  padding: 0.6rem 1.4rem; border-radius: 9999px; font-size: 1.15rem; color: #98a4b8;
   background: transparent; border: 1px solid transparent; transition: color 120ms ease, background-color 120ms ease;
 }
-.tv-topbar-item-active { color: #e6f2ff; background: rgba(0, 184, 230, 0.16); border-color: rgba(0, 184, 230, 0.45); }
+.tv-topbar-item-active { color: #f4f7fb; background: rgba(200, 169, 106, 0.16); border-color: rgba(200, 169, 106, 0.42); }
 .tv-topbar-item-ghost { margin-left: auto; }
 /* 已经用 TV 导航条替代页面顶栏的页面：隐藏原 header，避免双导航 */
 html.tv-mode.tv-shell .tv-topbar ~ * header, html.tv-mode .tv-hide-on-tv { display: none !important; }
