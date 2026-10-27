@@ -180,3 +180,295 @@ export function plainLyricLines(raw: string | undefined | null): LrcLine[] {
     .filter(Boolean)
     .map((text) => ({ time: 0, text }));
 }
+
+/* ------------------------------------------------------------------
+ * 逐字（Enhanced LRC）扩展层
+ *
+ * 与上面的基础解析严格分层：基础解析只负责「按行拆出时间 + 文本」，
+ * 这一层负责「判断这份歌词到底具备哪种同步能力」，并给出字级时间轴。
+ * UI 只能按 mode 描述自己，绝不允许把逐行歌词说成逐字。
+ * ------------------------------------------------------------------ */
+
+/** 一个「字」的时间轴单元（可能是汉字、假名或拉丁词，含其尾随空格） */
+export interface LrcWord {
+  /** 该字开始时间（秒，已应用 offset） */
+  time: number;
+  text: string;
+}
+
+/** 歌词实际具备的同步能力 */
+export type LyricSyncMode =
+  /** 逐字：Enhanced LRC，带 <mm:ss.xx> 字级时间戳 */
+  | 'word'
+  /** 逐行：标准 LRC，只有 [mm:ss.xx] 行级时间戳 */
+  | 'line'
+  /** 纯文本：没有任何时间轴，按行静态展示 */
+  | 'plain';
+
+/** 段落类型：供沉浸模式做「主歌克制 / 副歌加大 / 间奏退场」的构图微调 */
+export type LyricSegment = 'verse' | 'chorus' | 'interlude';
+
+export interface SyncedLine extends LrcLine {
+  /** 逐字数组；仅当 length > 1 时该行可做字级高亮 */
+  words: LrcWord[];
+  /** 本行结束时间（下一行起始，缺失时按估算值） */
+  endTime: number;
+  segment: LyricSegment;
+}
+
+export interface SyncedLyric {
+  lines: SyncedLine[];
+  meta: LrcMeta;
+  /** 同步能力（决定 UI 能否声称逐字） */
+  mode: LyricSyncMode;
+  /** 逐字覆盖率 0~1：带字级时间戳的唱词行 / 全部唱词行 */
+  wordCoverage: number;
+  hasTranslation: boolean;
+}
+
+const WORD_SPLIT_TAG = /<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
+
+/** 行最小持续时长（秒）：时间戳缺失时用于估算 endTime */
+const MIN_LINE_DURATION = 2.4;
+/** 单行最长持续（秒）：避免长间奏让整行进度长期停滞 */
+const MAX_LINE_DURATION = 12;
+/** 判定为「逐字」所需的最低覆盖率 */
+const WORD_MODE_THRESHOLD = 0.6;
+
+/**
+ * 拉丁文/数字按词切分，CJK 按字切分。
+ * 空格并入前一个单元，避免逐字高亮时出现孤立空格造成的视觉跳动。
+ */
+function splitUnits(text: string): string[] {
+  const out: string[] = [];
+  let buf = '';
+  const flush = () => {
+    if (buf) {
+      out.push(buf);
+      buf = '';
+    }
+  };
+  for (const ch of text) {
+    const isCjk = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(ch);
+    const isSpace = /\s/.test(ch);
+    if (isCjk) {
+      flush();
+      out.push(ch);
+    } else if (isSpace) {
+      buf += ch;
+      flush();
+    } else {
+      buf += ch;
+    }
+  }
+  flush();
+  return out.filter((u) => u.length > 0);
+}
+
+/**
+ * 解析单行的逐字时间戳，返回 null 表示该行没有可用的字级信息（降级整行高亮）。
+ *
+ * 兼容两种真实写法：
+ * 1. 字在时间戳之后：[00:12.34]<00:12.34>我<00:12.60>爱<00:13.00>你
+ * 2. 字在时间戳之前（部分音源无行首标签）：我<00:12.34>爱<00:12.60>你<00:13.00>
+ */
+function parseWordTimings(textPart: string): { words: LrcWord[]; plainText: string } | null {
+  WORD_SPLIT_TAG.lastIndex = 0;
+  const stamps: { time: number; index: number; end: number }[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = WORD_SPLIT_TAG.exec(textPart)) !== null) {
+    stamps.push({ time: toSeconds(m[1], m[2], m[3]), index: m.index, end: m.index + m[0].length });
+  }
+  if (stamps.length < 2) return null;
+
+  // 切成「时间戳 + 其后直到下一个时间戳之间的文本」块
+  const chunks: { text: string; time: number }[] = [];
+  let cursor = 0;
+  for (let i = 0; i < stamps.length; i += 1) {
+    const st = stamps[i];
+    if (st.index > cursor) chunks.push({ text: textPart.slice(cursor, st.index), time: -1 });
+    const stop = i + 1 < stamps.length ? stamps[i + 1].index : textPart.length;
+    chunks.push({ text: textPart.slice(st.end, stop), time: st.time });
+    cursor = stop;
+  }
+
+  // 形式 2：把无时间戳的前缀块并入紧随其后的块
+  const normalized: { text: string; time: number }[] = [];
+  for (let i = 0; i < chunks.length; i += 1) {
+    const c = chunks[i];
+    if (c.time >= 0) {
+      normalized.push(c);
+      continue;
+    }
+    const prev = normalized[normalized.length - 1];
+    const following = chunks[i + 1];
+    if (prev) normalized[normalized.length - 1] = { text: prev.text + c.text, time: prev.time };
+    else if (following && following.time >= 0) normalized.push({ text: c.text, time: following.time });
+    else normalized.push({ text: c.text, time: -1 });
+  }
+
+  const words: LrcWord[] = [];
+  let plainText = '';
+  for (let i = 0; i < normalized.length; i += 1) {
+    const c = normalized[i];
+    if (!c.text) continue;
+    plainText += c.text;
+    if (c.time < 0) continue;
+    const units = splitUnits(c.text);
+    const nextStamp = normalized[i + 1];
+    // 一个时间戳块内若含多个字（英文单词），按字数均分时间，保证推进平滑
+    const span = nextStamp && nextStamp.time > c.time ? (nextStamp.time - c.time) / Math.max(1, units.length) : 0;
+    for (let u = 0; u < units.length; u += 1) {
+      words.push({ time: c.time + span * u, text: units[u] });
+    }
+  }
+  plainText = plainText.trim();
+  if (!plainText || words.length < 2) return null;
+  // 时间戳必须单调不减，否则判为脏数据，整行降级
+  for (let i = 1; i < words.length; i += 1) {
+    if (words[i].time < words[i - 1].time) return null;
+  }
+  return { words, plainText };
+}
+
+/**
+ * 把 LRC 原文解析成带逐字能力的时间轴。
+ *
+ * 三种同步能力由返回值 mode 明确区分，UI 必须据此描述自己：
+ * - 'word'  逐字：真实字级时间戳覆盖率 >= 60%，可字级高亮
+ * - 'line'  逐行：只有行级时间戳，UI 不得声称逐字
+ * - 'plain' 纯文本：无时间轴，按行静态展示，绝不伪造成同步歌词
+ */
+export function parseSyncedLyric(lrc?: string | null, tlyric?: string | null): SyncedLyric {
+  const parsed = parseLyricPair(lrc, tlyric);
+  const meta = parsed.meta;
+  const raw = lrc ?? '';
+
+  TIME_TAG.lastIndex = 0;
+  const hasTimeTag = TIME_TAG.test(raw);
+  TIME_TAG.lastIndex = 0;
+
+  if (!hasTimeTag || parsed.lines.length === 0) {
+    const plain = parsed.lines.length > 0 ? parsed.lines : plainLyricLines(raw);
+    return {
+      lines: plain.map((l) => ({ ...l, words: [], endTime: 0, segment: 'verse' as LyricSegment })),
+      meta,
+      mode: 'plain',
+      wordCoverage: 0,
+      hasTranslation: plain.some((l) => Boolean(l.translation)),
+    };
+  }
+
+  // 逐字：parseLrc 已剥离 <...>，这里按原文再扫一次拿字级时间戳
+  const wordByTime = new Map<string, LrcWord[]>();
+  const offsetSec = meta.offset / 1000;
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || META_TAG.test(line)) continue;
+    TIME_TAG.lastIndex = 0;
+    const times: number[] = [];
+    let m: RegExpExecArray | null;
+    let lastTagEnd = -1;
+    while ((m = TIME_TAG.exec(line)) !== null) {
+      times.push(toSeconds(m[1], m[2], m[3]));
+      lastTagEnd = m.index + m[0].length;
+    }
+    if (times.length === 0 || lastTagEnd < 0) continue;
+    const textPart = line.slice(lastTagEnd);
+    WORD_SPLIT_TAG.lastIndex = 0;
+    if (!WORD_SPLIT_TAG.test(textPart)) continue;
+    WORD_SPLIT_TAG.lastIndex = 0;
+    const res = parseWordTimings(textPart);
+    if (!res) continue;
+    const words = res.words.map((w) => ({ time: Math.max(0, w.time - offsetSec), text: w.text }));
+    for (const t of times) {
+      const key = String(Math.round(Math.max(0, t - offsetSec) * 1000));
+      if (!wordByTime.has(key)) wordByTime.set(key, words);
+    }
+  }
+
+  // 重复出现的唱词判为副歌（供沉浸模式做构图微调）
+  const repeat = new Map<string, number>();
+  for (const l of parsed.lines) {
+    const key = l.text.trim();
+    if (!key) continue;
+    repeat.set(key, (repeat.get(key) ?? 0) + 1);
+  }
+
+  const lines: SyncedLine[] = parsed.lines.map((line, i) => {
+    const key = String(Math.round(line.time * 1000));
+    let words = wordByTime.get(key);
+    if (!words) {
+      // 行标签与逐字首字可能有毫秒级差：120ms 容差内匹配
+      for (const [k, v] of wordByTime) {
+        if (Math.abs(Number(k) - Number(key)) <= 120) {
+          words = v;
+          break;
+        }
+      }
+    }
+    const next = parsed.lines[i + 1];
+    const rawDuration = next ? next.time - line.time : MIN_LINE_DURATION;
+    const duration = Math.min(MAX_LINE_DURATION, Math.max(MIN_LINE_DURATION, rawDuration));
+    let segment: LyricSegment = 'verse';
+    if (!line.text.trim()) segment = 'interlude';
+    else if ((repeat.get(line.text.trim()) ?? 0) >= 2 && duration <= 5) segment = 'chorus';
+    return {
+      ...line,
+      words: words ?? [],
+      endTime: line.time + duration,
+      segment,
+    };
+  });
+
+  const sung = lines.filter((l) => l.text.trim());
+  const withWords = sung.filter((l) => l.words.length > 1);
+  const coverage = sung.length > 0 ? withWords.length / sung.length : 0;
+
+  return {
+    lines,
+    meta,
+    mode: coverage >= WORD_MODE_THRESHOLD ? 'word' : 'line',
+    wordCoverage: coverage,
+    hasTranslation: lines.some((l) => Boolean(l.translation)),
+  };
+}
+
+/**
+ * 定位某行内已唱到的字下标（严格按时间戳推进，不是随机闪烁）。
+ * -1 = 该行尚未开始；-2 = 整行已唱完。
+ */
+export function findActiveWord(line: SyncedLine | undefined, position: number): number {
+  if (!line || line.words.length === 0 || !Number.isFinite(position)) return -1;
+  const words = line.words;
+  let lo = 0;
+  let hi = words.length - 1;
+  let ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (words[mid].time <= position) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (ans === words.length - 1 && position >= line.endTime) return -2;
+  return ans;
+}
+
+/** 当前行内的推进比例 0~1（逐行模式用于整行渐变，逐字模式由 findActiveWord 主导） */
+export function lineProgress(line: SyncedLine | undefined, position: number): number {
+  if (!line) return 0;
+  const start = line.time;
+  const end = line.endTime > start ? line.endTime : start + MIN_LINE_DURATION;
+  if (position <= start) return 0;
+  if (position >= end) return 1;
+  return (position - start) / (end - start);
+}
+
+/** 校准偏移后的有效播放位置（offsetMs 为正表示歌词整体提前） */
+export function effectivePosition(position: number, offsetMs: number): number {
+  if (!Number.isFinite(position)) return 0;
+  return position + (Number.isFinite(offsetMs) ? offsetMs : 0) / 1000;
+}

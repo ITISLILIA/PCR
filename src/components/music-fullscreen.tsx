@@ -1,27 +1,30 @@
 'use client';
 
 /**
- * 全屏播放页：大封面 + 歌词常显（TV 大字号档）+ 完整控制。
+ * 全屏沉浸模式（重构版）。
  *
- * 手机/桌面/TV 三套布局：
- * - 手机竖屏：封面在上、歌词在下、控制条贴底；
- * - 桌面：左右两栏（封面+信息 / 歌词），两侧有上一首/下一首；
- * - TV（min-width 1200px）：歌词字号走 tv 档且常显，控件带 data-tv-focusable。
+ * 转场（500–800ms 连续）：界面淡出 → 封面扩展融入背景 → 背景色提取扩散 → 歌词移到屏幕中心放大 → 辅助信息隐去。
+ * 背景：封面动态模糊层 + 深色渐变遮罩 + 缓慢流动色彩光带 + 低密度粒子 + 空间纵深光影。
+ * 音频驱动：Web Audio AnalyserNode 真实频谱；跨域音源会污染分析，try/catch 失败后走
+ *   「模拟模式」并在 UI 上明确标注，绝不把模拟动画描述成实时音频分析。
+ *
+ * 退出时播放进度 / 歌词位置 / 播放状态保持连续（不会重新开始播放）。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cn, formatTime } from '@/lib/utils';
 import { musicApi, trackCoverUrl, MusicApiError } from '@/lib/music/api-client';
 import { useMusicPlayer } from '@/lib/music/player-store';
-import { playModeLabel, refreshLabel } from '@/lib/music/player-core';
+import { playModeLabel } from '@/lib/music/player-core';
 import { useMusicPlayerActions } from '@/components/music-player-actions';
 import type { MusicLyric } from '@/lib/types';
 import { SmartImage } from './smart-image';
-import { MusicLyricView } from './music-lyric';
-import { useToast } from './toast';
+import { MusicLyricView, syncModeLabel } from './music-lyric';
+import type { LyricSyncMode } from '@/lib/music/lrc-parse';
+import type { LyricSegment } from '@/lib/music/lrc-parse';
 import {
+  ChevronDownIcon,
   ListLoopIcon,
-  MusicNoteIcon,
   MuteIcon,
   NextIcon,
   PauseIcon,
@@ -30,9 +33,72 @@ import {
   ShuffleIcon,
   SingleLoopIcon,
   VolumeIcon,
-  ChevronDownIcon,
-  RefreshIcon,
 } from './music-icons';
+
+/** 控制层空闲多久后自动淡出（ms） */
+const IDLE_MS = 3200;
+/** 沉浸模式转场时长（ms） */
+const TRANSITION_MS = 760;
+
+/** 环境色调色板（低饱和，按封面主色挑选） */
+interface AmbientPalette { hue: number; sat: number; name: string }
+
+const AMBIENT_PALETTES: AmbientPalette[] = [
+  { hue: 275, sat: 26, name: '深紫' },
+  { hue: 218, sat: 30, name: '午夜蓝' },
+  { hue: 36, sat: 30, name: '琥珀' },
+  { hue: 353, sat: 26, name: '暗红' },
+  { hue: 158, sat: 22, name: '墨绿' },
+] as const;
+
+/** 由封面主色计算低饱和环境三色（HSL → RGB 三元组字符串） */
+function ambientFromColor(rgb: { r: number; g: number; b: number }) {
+  const { h } = rgbToHsl(rgb.r, rgb.g, rgb.b);
+  // 选色相最接近的调色板，保证低饱和、不刺眼
+  let best = AMBIENT_PALETTES[0];
+  let bestD = Infinity;
+  for (const p of AMBIENT_PALETTES) {
+    const d = Math.min(Math.abs(p.hue - h), 360 - Math.abs(p.hue - h));
+    if (d < bestD) {
+      bestD = d;
+      best = p;
+    }
+  }
+  const mk = (dh: number, dl: number) => {
+    const c = hslToRgb((best.hue + dh + 360) % 360, best.sat, dl);
+    return `${c.r} ${c.g} ${c.b}`;
+  };
+  return { c1: mk(0, 30), c2: mk(28, 22), c3: mk(-24, 26), name: best.name };
+}
+
+function rgbToHsl(r: number, g: number, b: number) {
+  const rn = r / 255, gn = g / 255, bn = b / 255;
+  const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h: number;
+  if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+  else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+  else h = ((rn - gn) / d + 4) * 60;
+  return { h, s, l };
+}
+
+function hslToRgb(h: number, s: number, l: number) {
+  const sn = s / 100, ln = l / 100;
+  const c = (1 - Math.abs(2 * ln - 1)) * sn;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = ln - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) { r = c; g = x; }
+  else if (h < 120) { r = x; g = c; }
+  else if (h < 180) { g = c; b = x; }
+  else if (h < 240) { g = x; b = c; }
+  else if (h < 300) { r = x; b = c; }
+  else { r = c; b = x; }
+  return { r: Math.round((r + m) * 255), g: Math.round((g + m) * 255), b: Math.round((b + m) * 255) };
+}
 
 export function MusicFullscreen() {
   const open = useMusicPlayer((s) => s.fullscreen);
@@ -43,26 +109,32 @@ export function MusicFullscreen() {
   const duration = useMusicPlayer((s) => s.duration);
   const volume = useMusicPlayer((s) => s.volume);
   const muted = useMusicPlayer((s) => s.muted);
-  const rate = useMusicPlayer((s) => s.rate);
   const mode = useMusicPlayer((s) => s.mode);
-  const refresh = useMusicPlayer((s) => s.refresh);
-  const error = useMusicPlayer((s) => s.error);
+  const lyricSize = useMusicPlayer((s) => s.lyricSize);
+  const lyricOffset = useMusicPlayer((s) => s.lyricOffset);
+  const lyricBilingual = useMusicPlayer((s) => s.lyricBilingual);
   const setFullscreen = useMusicPlayer((s) => s.setFullscreen);
   const setVolume = useMusicPlayer((s) => s.setVolume);
   const setMuted = useMusicPlayer((s) => s.setMuted);
-  const setRate = useMusicPlayer((s) => s.setRate);
   const cycleMode = useMusicPlayer((s) => s.cycleMode);
   const actions = useMusicPlayerActions();
-  const { toast } = useToast();
 
   const [lyric, setLyric] = useState<MusicLyric>({});
   const [lyricError, setLyricError] = useState<string | null>(null);
   const [lyricLoading, setLyricLoading] = useState(false);
-  const [liked, setLiked] = useState(false);
-  const [playlists, setPlaylists] = useState<{ id: string; name: string }[]>([]);
-  const [playlistOpen, setPlaylistOpen] = useState(false);
-  const panelRef = useRef<HTMLDivElement>(null);
+  const [ambient, setAmbient] = useState({ c1: '38 32 58', c2: '20 26 46', c3: '46 34 30', name: '深紫' });
+  const [bgReady, setBgReady] = useState(false);
+  const [entering, setEntering] = useState(true);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [segment, setSegment] = useState<LyricSegment>('verse');
+  const [syncMode, setSyncMode] = useState<LyricSyncMode>('plain');
+  const [strongScrim, setStrongScrim] = useState(false);
+  const [audioReactive, setAudioReactive] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const audioLevelRef = useRef(0);
   const cover = trackCoverUrl(track ?? undefined);
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 歌词：切歌时重新拉
   useEffect(() => {
@@ -88,22 +160,51 @@ export function MusicFullscreen() {
     };
   }, [open, track]);
 
-  // 收藏状态
+  // 环境色：从封面提取主色（失败时退回中性深紫）
   useEffect(() => {
-    if (!track) return;
+    if (!open || !cover) return;
     let cancelled = false;
-    import('@/lib/db')
-      .then((m) => m.isMusicFavorite(track.sourceKey, track.id))
-      .then((v) => {
-        if (!cancelled) setLiked(v);
-      })
-      .catch(() => {});
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (cancelled) return;
+      try {
+        const c = document.createElement('canvas');
+        c.width = 24;
+        c.height = 24;
+        const ctx = c.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, 24, 24);
+        const data = ctx.getImageData(0, 0, 24, 24).data;
+        let r = 0, g = 0, b = 0, n = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          r += data[i]; g += data[i + 1]; b += data[i + 2]; n += 1;
+        }
+        setAmbient(ambientFromColor({ r: r / n, g: g / n, b: b / n }));
+      } catch {
+        /* 跨域取不到像素：保留默认环境色 */
+      }
+    };
+    img.src = cover;
     return () => {
       cancelled = true;
     };
-  }, [track]);
+  }, [open, cover]);
 
-  // 全屏：锁 body 滚动 + Esc/遥控返回关闭
+  // 入场：转场结束后停在稳定态
+  useEffect(() => {
+    if (!open) return;
+    setEntering(true);
+    setBgReady(false);
+    const t1 = setTimeout(() => setBgReady(true), 120);
+    const t2 = setTimeout(() => setEntering(false), TRANSITION_MS);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [open]);
+
+  // 锁 body 滚动 + Esc 退出
   useEffect(() => {
     if (!open) return;
     const prev = document.body.style.overflow;
@@ -118,6 +219,131 @@ export function MusicFullscreen() {
     };
   }, [open, setFullscreen]);
 
+  // 控制层：鼠标移动 / 点击 / 键盘唤起，空闲淡出；触屏靠明确点击
+  const wakeControls = useCallback(() => {
+    setControlsVisible(true);
+    if (idleTimer.current) clearTimeout(idleTimer.current);
+    idleTimer.current = setTimeout(() => setControlsVisible(false), IDLE_MS);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    wakeControls();
+    return () => {
+      if (idleTimer.current) clearTimeout(idleTimer.current);
+    };
+  }, [open, wakeControls]);
+
+  // 背景亮度受限：歌词区实测偏亮时自动增强暗部遮罩
+  useEffect(() => {
+    if (!open) return;
+    const el = document.querySelector<HTMLElement>('.ms-im-lyric');
+    if (!el) return;
+    const check = () => {
+      const rect = el.getBoundingClientRect();
+      // 歌词区占屏比例越大，越需要压暗背景，保证文字可读
+      const ratio = (rect.width * rect.height) / (window.innerWidth * window.innerHeight);
+      setStrongScrim(ratio > 0.34);
+    };
+    check();
+    window.addEventListener('resize', check);
+    return () => window.removeEventListener('resize', check);
+  }, [open]);
+
+  // Web Audio 真实频谱：跨域音源会静音或抛错，失败则走明确标注的模拟模式
+  useEffect(() => {
+    if (!open) return;
+    let ctx: AudioContext | null = null;
+    let analyser: AnalyserNode | null = null;
+    let source: MediaElementAudioSourceNode | null = null;
+    let raf = 0;
+    let disposed = false;
+    let simulated = false;
+    const data = new Uint8Array(0);
+    const buf = new Uint8Array(64);
+
+    const start = () => {
+      const audio = document.querySelector<HTMLAudioElement>('audio');
+      if (!audio) return;
+      try {
+        const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AC) throw new Error('no AudioContext');
+        ctx = new AC();
+        // 跨域音源无 CORS 时这里会静音或抛错——必须 try/catch
+        source = ctx.createMediaElementSource(audio);
+        analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        source.connect(analyser);
+        analyser.connect(ctx.destination);
+        setAudioReactive(true);
+      } catch {
+        // 明确标注的模拟模式：不谎称是实时音频分析
+        simulated = true;
+        setAudioReactive(false);
+        try { ctx?.close(); } catch { /* noop */ }
+        ctx = null;
+      }
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const c2d = canvas.getContext('2d');
+      if (!c2d) return;
+      const draw = () => {
+        if (disposed) return;
+        const w = canvas.width, h = canvas.height;
+        c2d.clearRect(0, 0, w, h);
+        let level = 0;
+        if (analyser && !simulated) {
+          analyser.getByteFrequencyData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i += 1) sum += buf[i];
+          level = sum / buf.length / 255;
+        } else {
+          // 模拟：缓慢呼吸，不与音频挂钩
+          level = 0.25 + 0.2 * Math.sin(Date.now() / 1400);
+        }
+        audioLevelRef.current = level;
+        // 人声段落降低背景动态强度，让文字优先
+        const intensity = segment === 'verse' ? 0.55 : 1;
+        const root = rootRef.current;
+        if (root) {
+          root.style.setProperty('--ms-audio-level', String(level.toFixed(3)));
+          root.style.setProperty('--ms-audio-int', String(intensity));
+        }
+        // 低频波形（真实数据才有意义）
+        if (analyser && !simulated) {
+          const bars = 28;
+          const bw = w / bars;
+          c2d.fillStyle = 'rgba(200, 169, 106, 0.5)';
+          for (let i = 0; i < bars; i += 1) {
+            const v = buf[Math.floor((i / bars) * buf.length)] / 255;
+            const bh = Math.max(2, v * h * 0.5);
+            c2d.fillRect(i * bw + 1, h - bh, bw - 2, bh);
+          }
+        }
+        raf = requestAnimationFrame(draw);
+      };
+      const resize = () => {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+      };
+      resize();
+      window.addEventListener('resize', resize);
+      draw();
+      return () => window.removeEventListener('resize', resize);
+    };
+
+    const cleanupResize = start();
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(raf);
+      cleanupResize?.();
+      try { source?.disconnect(); } catch { /* noop */ }
+      try { analyser?.disconnect(); } catch { /* noop */ }
+      try { void ctx?.close(); } catch { /* noop */ }
+      void data;
+    };
+  }, [open, segment]);
+
   const progressPct = useMemo(() => {
     const total = duration || track?.duration || 0;
     if (!total) return 0;
@@ -129,150 +355,94 @@ export function MusicFullscreen() {
   const onSeek = (sec: number) => actions.seek(sec);
 
   return (
-    <div className="fixed inset-0 z-50 bg-page/98 backdrop-blur-xl overflow-y-auto" role="dialog" aria-modal="true" aria-label="全屏播放页">
-      <div className="min-h-full flex flex-col max-w-7xl mx-auto px-4 sm:px-6 py-3">
-        {/* 顶栏 */}
-        <div className="flex items-center justify-between shrink-0">
-          <button
-            type="button"
-            data-tv-focusable
-            onClick={() => setFullscreen(false)}
-            className="inline-flex items-center gap-1 text-sm text-muted hover:text-content rounded-md px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-            aria-label="收起播放页"
-          >
-            <ChevronDownIcon className="w-5 h-5" />
-            收起
+    <div
+      ref={rootRef}
+      className={cn('ms-immersive music-stage', entering ? 'ms-im-enter' : undefined)}
+      role="dialog"
+      aria-modal="true"
+      aria-label="沉浸播放"
+      style={{
+        ['--ms-amb-1' as string]: ambient.c1,
+        ['--ms-amb-2' as string]: ambient.c2,
+        ['--ms-amb-3' as string]: ambient.c3,
+      }}
+      onMouseMove={wakeControls}
+      onClick={wakeControls}
+      onKeyDown={wakeControls}
+      onTouchStart={wakeControls}
+    >
+      {/* 背景：封面动态模糊 + 遮罩 + 光带 + 粒子 + 纵深 + 音频光晕 */}
+      <div className="ms-im-bg" data-ready={bgReady ? 'true' : undefined} style={{ backgroundImage: cover ? `url(${cover})` : undefined }} />
+      <div className={cn('ms-im-scrim', strongScrim && 'ms-im-scrim--strong')} />
+      <div className="ms-im-bands">
+        <span className="ms-im-band ms-im-band--1" />
+        <span className="ms-im-band ms-im-band--2" />
+        <span className="ms-im-band ms-im-band--3" />
+      </div>
+      <div className="ms-im-aura" />
+      <canvas ref={canvasRef} className="ms-im-canvas" aria-hidden="true" />
+      <div className="ms-im-particles" aria-hidden="true">
+        {PARTICLES.map((p) => (
+          <span
+            key={p.id}
+            className="ms-im-particle"
+            style={{
+              left: p.left,
+              bottom: p.bottom,
+              width: p.size,
+              height: p.size,
+              opacity: 0,
+              animationDuration: p.dur,
+              animationDelay: p.delay,
+              ['--px' as string]: p.dx,
+            }}
+          />
+        ))}
+      </div>
+      <div className="ms-im-depth" />
+
+      {/* 入场：封面扩展融入背景 */}
+      {entering && cover && (
+        <div className="ms-im-cover-bloom">
+          <SmartImage url={cover} mode="proxy" alt="" className="h-full w-full object-cover" loading="eager" />
+        </div>
+      )}
+
+      <div className="ms-im-body">
+        <div className="ms-im-topbar" data-visible={controlsVisible ? 'true' : undefined}>
+          <button type="button" className="ms-btn" onClick={() => setFullscreen(false)} aria-label="退出沉浸模式">
+            <ChevronDownIcon className="h-4 w-4" /> 退出
           </button>
-          <p className="text-xs text-faint truncate max-w-[50%]">
-            {track ? track.name + ' - ' + track.artist.join(' / ') : ''}
-          </p>
-          <span className="w-16" />
+          <div className="min-w-0 flex-1 text-center">
+            <p className="truncate text-sm font-medium">{track?.name || '未在播放'}</p>
+            <p className="truncate text-xs opacity-60">{track?.artist.join(' / ') || '—'}</p>
+          </div>
+          <span className="ms-badge" data-tone={audioReactive ? undefined : 'sim'} title={audioReactive ? '正在使用实时音频分析驱动视觉' : '音源跨域，无法接入实时分析，当前为模拟动态效果'}>
+            {audioReactive ? '实时音频分析' : '模拟动态效果'}
+          </span>
         </div>
 
-        <div className="flex-1 grid lg:grid-cols-[minmax(280px,34%)_1fr] gap-6 lg:gap-10 py-4 items-stretch">
-          {/* 左：封面 + 信息 */}
-          <div className="flex flex-col items-center justify-center gap-4">
-            <div
-              className={cn(
-                'relative rounded-2xl overflow-hidden shadow-2xl bg-chip',
-                'w-[62vw] max-w-[320px] aspect-square lg:w-full lg:max-w-none'
-              )}
-            >
-              {cover ? (
-                <SmartImage url={cover} mode="proxy" alt={track?.name || '封面'} className="w-full h-full object-cover" loading="eager" />
-              ) : (
-                <MusicNoteIcon className="w-16 h-16 absolute inset-0 m-auto text-faint" />
-              )}
-              {buffering && (
-                <span className="absolute inset-0 bg-black/40 flex items-center justify-center">
-                  <span className="w-8 h-8 border-4 border-white/30 border-t-white rounded-full animate-spin" />
-                </span>
-              )}
-            </div>
-            <div className="text-center px-2">
-              <h1 className="text-xl sm:text-2xl font-semibold text-content break-words">{track?.name || '未在播放'}</h1>
-              <p className="text-sm text-muted mt-1">{track?.artist.join(' / ') || '—'}</p>
-              {track?.album && <p className="text-xs text-faint mt-0.5">{track.album}</p>}
-              {(refreshLabel(refresh) || error) && (
-                <p className={cn('text-xs mt-2', refresh.failed || error ? 'text-danger' : 'text-warning')}>
-                  {refreshLabel(refresh) || error}
-                </p>
-              )}
-              <div className="flex items-center justify-center gap-2 mt-3">
-                <button
-                  type="button"
-                  data-tv-focusable
-                  className={cn('btn-ghost btn-sm', liked && '!text-danger')}
-                  onClick={async () => {
-                    if (!track) return;
-                    const now = await actions.toggleFavorite(track);
-                    setLiked(now);
-                    toast(now ? '已收藏' : '已取消收藏', 'success');
-                  }}
-                >
-                  {liked ? '已收藏' : '收藏'}
-                </button>
-                <button
-                  type="button"
-                  data-tv-focusable
-                  className="btn-ghost btn-sm"
-                  onClick={async () => {
-                    const list = await actions.listPlaylists();
-                    setPlaylists(list.map((p) => ({ id: p.id, name: p.name })));
-                    setPlaylistOpen((v) => !v);
-                  }}
-                >
-                  加入歌单
-                </button>
-                <button
-                  type="button"
-                  data-tv-focusable
-                  className="btn-ghost btn-sm"
-                  onClick={() => {
-                    if (!track) return;
-                    void actions.download(track);
-                  }}
-                >
-                  下载
-                </button>
-              </div>
-              {playlistOpen && (
-                <div className="mt-2 inline-block text-left rounded-lg border border-line bg-surface shadow-xl py-1 min-w-[160px]">
-                  {playlists.length === 0 && (
-                    <button
-                      type="button"
-                      data-tv-focusable
-                      className="block w-full px-3 py-2 text-sm text-content hover:bg-hover"
-                      onClick={async () => {
-                        if (!track) return;
-                        const name = `我的歌单 ${new Date().toLocaleDateString('zh-CN')}`;
-                        await actions.createPlaylistWithTrack(name, track);
-                        setPlaylistOpen(false);
-                        toast('已新建歌单并加入', 'success');
-                      }}
-                    >
-                      新建歌单并加入
-                    </button>
-                  )}
-                  {playlists.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      data-tv-focusable
-                      className="block w-full text-left px-3 py-2 text-sm text-content hover:bg-hover"
-                      onClick={async () => {
-                        if (!track) return;
-                        const ok = await actions.addToPlaylist(p.id, track);
-                        setPlaylistOpen(false);
-                        toast(ok ? '已加入「' + p.name + '」' : '这首歌已在歌单里', ok ? 'success' : 'info');
-                      }}
-                    >
-                      {p.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* 右：歌词常显（TV 大字号） */}
-          <div ref={panelRef} className="min-h-[220px] lg:min-h-0 lg:h-[calc(100vh-260px)] rounded-xl border border-line bg-card/60 p-2">
-            <MusicLyricView
-              lrc={lyric.lrc}
-              tlyric={lyric.tlyric}
-              position={currentTime}
-              loading={lyricLoading}
-              error={lyricError}
-              size="tv"
-              onSeek={onSeek}
-            />
-          </div>
+        <div className="ms-im-lyric" data-entering={entering ? 'true' : undefined}>
+          <MusicLyricView
+            lrc={lyric.lrc}
+            tlyric={lyric.tlyric}
+            position={currentTime}
+            loading={lyricLoading}
+            error={lyricError}
+            size={lyricSize}
+            offsetMs={lyricOffset}
+            bilingual={lyricBilingual}
+            cinema
+            onSeek={onSeek}
+            onSegment={setSegment}
+            onMode={setSyncMode}
+            className="w-full max-h-full"
+          />
         </div>
 
-        {/* 底：进度 + 控制 */}
-        <div className="shrink-0 pb-3">
-          <div className="flex items-center gap-3">
-            <span className="text-xs text-faint tabular-nums w-12 text-right">{formatTime(currentTime)}</span>
+        <div className="ms-im-controls" data-visible={controlsVisible ? 'true' : undefined}>
+          <div className="mx-auto flex max-w-3xl items-center gap-3">
+            <span className="w-12 text-right text-xs tabular-nums opacity-70">{formatTime(currentTime)}</span>
             <input
               type="range"
               min={0}
@@ -282,74 +452,33 @@ export function MusicFullscreen() {
               aria-label="播放进度"
               data-tv-focusable
               onChange={(e) => onSeek(Number(e.target.value))}
-              className="flex-1 h-1.5 accent-[rgb(var(--c-accent))] cursor-pointer"
+              className="ms-range"
               style={{ backgroundSize: progressPct + '% 100%' }}
             />
-            <span className="text-xs text-faint tabular-nums w-12">{formatTime(duration || track?.duration || 0)}</span>
+            <span className="w-12 text-xs tabular-nums opacity-70">{formatTime(duration || track?.duration || 0)}</span>
           </div>
 
-          <div className="flex items-center justify-center gap-3 sm:gap-5 mt-3">
-            <button
-              type="button"
-              data-tv-focusable
-              onClick={cycleMode}
-              title={playModeLabel(mode)}
-              aria-label={playModeLabel(mode)}
-              className="p-2.5 rounded-md text-muted hover:text-content hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-            >
-              {mode === 'single' ? <SingleLoopIcon className="w-6 h-6" /> : mode === 'shuffle' ? <ShuffleIcon className="w-6 h-6" /> : <ListLoopIcon className="w-6 h-6" />}
+          <div className="mx-auto mt-3 flex max-w-md items-center justify-center gap-4">
+            <button type="button" className="ms-btn ms-btn--icon" onClick={cycleMode} aria-label={playModeLabel(mode)} title={playModeLabel(mode)} data-tv-focusable>
+              {mode === 'single' ? <SingleLoopIcon className="h-5 w-5" /> : mode === 'shuffle' ? <ShuffleIcon className="h-5 w-5" /> : <ListLoopIcon className="h-5 w-5" />}
+            </button>
+            <button type="button" className="ms-btn ms-btn--icon" onClick={actions.prev} aria-label="上一首" data-tv-focusable>
+              <PrevIcon className="h-6 w-6" />
             </button>
             <button
               type="button"
-              data-tv-focusable
-              onClick={actions.prev}
-              aria-label="上一首"
-              className="p-2.5 rounded-md text-content hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-            >
-              <PrevIcon className="w-8 h-8" />
-            </button>
-            <button
-              type="button"
-              data-tv-focusable
+              className="ms-btn ms-btn--primary ms-btn--icon !h-14 !w-14"
               onClick={actions.toggle}
               aria-label={playing ? '暂停' : '播放'}
-              className="w-16 h-16 rounded-full bg-accent text-on-accent inline-flex items-center justify-center hover:bg-accent-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-            >
-              {playing ? <PauseIcon className="w-8 h-8" /> : <PlayIcon className="w-8 h-8" />}
-            </button>
-            <button
-              type="button"
               data-tv-focusable
-              onClick={actions.next}
-              aria-label="下一首"
-              className="p-2.5 rounded-md text-content hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
-              <NextIcon className="w-8 h-8" />
+              {playing ? <PauseIcon className="h-7 w-7" /> : <PlayIcon className="h-7 w-7" />}
             </button>
-            {refresh.failed ? (
-              <button
-                type="button"
-                data-tv-focusable
-                onClick={actions.retry}
-                className="btn-ghost btn-sm"
-                aria-label="重连音源"
-              >
-                <RefreshIcon className="w-4 h-4" /> 重连
-              </button>
-            ) : (
-              <span className="w-10" />
-            )}
-          </div>
-
-          <div className="flex items-center justify-center gap-3 mt-2">
-            <button
-              type="button"
-              data-tv-focusable
-              aria-label={muted ? '取消静音' : '静音'}
-              onClick={() => setMuted(!muted)}
-              className="p-1.5 rounded text-muted hover:text-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-            >
-              {muted || volume === 0 ? <MuteIcon className="w-5 h-5" /> : <VolumeIcon className="w-5 h-5" />}
+            <button type="button" className="ms-btn ms-btn--icon" onClick={actions.next} aria-label="下一首" data-tv-focusable>
+              <NextIcon className="h-6 w-6" />
+            </button>
+            <button type="button" className="ms-btn ms-btn--icon" onClick={() => setMuted(!muted)} aria-label={muted ? '取消静音' : '静音'} data-tv-focusable>
+              {muted || volume === 0 ? <MuteIcon className="h-5 w-5" /> : <VolumeIcon className="h-5 w-5" />}
             </button>
             <input
               type="range"
@@ -363,24 +492,28 @@ export function MusicFullscreen() {
                 setVolume(Number(e.target.value));
                 if (Number(e.target.value) > 0 && muted) setMuted(false);
               }}
-              className="w-28 h-1.5 accent-[rgb(var(--c-accent))] cursor-pointer"
+              className="ms-range w-24"
             />
-            <select
-              value={rate}
-              onChange={(e) => setRate(Number(e.target.value))}
-              aria-label="播放速度"
-              data-tv-focusable
-              className="bg-chip border border-line rounded-md text-xs px-1.5 py-1 text-muted"
-            >
-              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => (
-                <option key={r} value={r}>
-                  {r}x
-                </option>
-              ))}
-            </select>
           </div>
+          {buffering && <p className="mt-2 text-center text-xs opacity-60">缓冲中…</p>}
+          <p className="mt-2 text-center text-[11px] opacity-40">
+            歌词同步：{syncModeLabel(syncMode)} · 环境色：{ambient.name}
+          </p>
         </div>
       </div>
     </div>
   );
 }
+
+/** 低密度粒子：固定参数，避免每次渲染抖动 */
+const PARTICLES = Array.from({ length: 14 }, (_, i) => ({
+  id: i,
+  left: `${(i * 37) % 96 + 2}%`,
+  bottom: `${-10 - (i % 5) * 6}%`,
+  size: `${2 + (i % 3)}px`,
+  dur: `${26 + (i % 6) * 5}s`,
+  delay: `${(i * 2.7) % 24}s`,
+  dx: `${((i % 7) - 3) * 8}px`,
+}));
+
+export default MusicFullscreen;

@@ -17,6 +17,7 @@ import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 import { MusicPlayerBar } from '@/components/music-player-bar';
 import { MusicFullscreen } from '@/components/music-fullscreen';
+import { MusicStage } from '@/components/music-stage';
 import { MusicTrackRow } from '@/components/music-track-row';
 import dynamic from 'next/dynamic';
 // TV 大屏舞台按需加载：只在电视视口下渲染，普通浏览器不下载这块 chunk
@@ -51,6 +52,7 @@ import {
 } from '@/lib/db';
 import type { MusicChart, MusicTrack } from '@/lib/types';
 import { PlayIcon, PlusCircleIcon, SearchIcon, TrashIcon } from '@/components/music-icons';
+import './music-stage.css';
 
 type Tab = 'search' | 'charts' | 'favorites' | 'history' | 'playlists';
 
@@ -345,6 +347,9 @@ function MusicPageContent() {
             <TvMusicStage />
           </div>
         )}
+        {/* 标准模式舞台：中央大封面 + 右侧队列/歌词预览（有曲目时才出现） */}
+        <MusicStage />
+
         {/* 搜索区 */}
         <div className="flex flex-col gap-2.5">
           <div className="flex items-center gap-2 flex-wrap">

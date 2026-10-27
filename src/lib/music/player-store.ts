@@ -51,6 +51,18 @@ export interface MusicPlayerState {
   refresh: RefreshState;
   /** 全屏播放页是否展开 */
   fullscreen: boolean;
+  /** 舞台模式：standard=标准（封面+队列+歌词预览） / lyric=歌词 / immersive=全屏沉浸 */
+  stageMode: StageMode;
+  /** 歌词面板开关（歌词模式 / 标准模式的歌词预览都受它控制） */
+  lyricOn: boolean;
+  /** 歌词字号档位 */
+  lyricSize: LyricSize;
+  /** 歌词偏移校准（毫秒，正值=歌词提前） */
+  lyricOffset: number;
+  /** 是否显示译文层（双语） */
+  lyricBilingual: boolean;
+  /** 当前曲目的音源输出设备（setSinkId；浏览器不支持时为 null） */
+  sinkId: string | null;
   /** 当前曲目的封面（延迟解析） */
   cover: string | null;
   error: string | null;
@@ -68,6 +80,12 @@ export interface MusicPlayerState {
   cycleMode: () => void;
   setRefresh: (state: RefreshState) => void;
   setFullscreen: (open: boolean) => void;
+  setStageMode: (mode: StageMode) => void;
+  setLyricOn: (on: boolean) => void;
+  setLyricSize: (size: LyricSize) => void;
+  setLyricOffset: (ms: number) => void;
+  setLyricBilingual: (on: boolean) => void;
+  setSinkId: (id: string | null) => void;
   setCover: (url: string | null) => void;
   setError: (msg: string | null) => void;
   toggle: () => void;
@@ -82,6 +100,52 @@ export interface MusicPlayerState {
 /** 音量等偏好持久化（localStorage 足以，不进 zustand persist 以免和服务端渲染打架） */
 const VOLUME_KEY = 'libretv-music-volume';
 const MODE_KEY = 'libretv-music-mode';
+const LYRIC_KEY = 'libretv-music-lyric';
+
+/**
+ * 舞台模式：三模式互斥。
+ * - standard  标准：中央大封面 + 右侧队列/歌词预览 + 底部固定控制栏
+ * - lyric     歌词：以歌词为主视觉
+ * - immersive 全屏沉浸：环境色背景 + 影院级歌词排版
+ */
+export type StageMode = 'standard' | 'lyric' | 'immersive';
+
+/** 歌词字号档位（与 music-lyric 的 LyricSize 对齐） */
+export type LyricSize = 'normal' | 'large' | 'tv';
+
+interface LyricPrefs {
+  on: boolean;
+  size: LyricSize;
+  offset: number;
+  bilingual: boolean;
+}
+
+function readLyricPrefs(): LyricPrefs {
+  const fallback: LyricPrefs = { on: true, size: 'large', offset: 0, bilingual: true };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(LYRIC_KEY);
+    if (!raw) return fallback;
+    const p = JSON.parse(raw) as Partial<LyricPrefs>;
+    return {
+      on: typeof p.on === 'boolean' ? p.on : fallback.on,
+      size: p.size === 'normal' || p.size === 'large' || p.size === 'tv' ? p.size : fallback.size,
+      offset: Number.isFinite(p.offset) ? Math.max(-5000, Math.min(5000, Number(p.offset))) : 0,
+      bilingual: typeof p.bilingual === 'boolean' ? p.bilingual : fallback.bilingual,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLyricPrefs(p: LyricPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LYRIC_KEY, JSON.stringify(p));
+  } catch {
+    /* 隐私模式下写不进去不影响播放 */
+  }
+}
 
 function readVolume(): number {
   if (typeof window === 'undefined') return 0.8;
@@ -113,6 +177,12 @@ export const useMusicPlayer = create<MusicPlayerState>((set, get) => ({
   mode: readMode(),
   refresh: { ...IDLE_REFRESH },
   fullscreen: false,
+  stageMode: 'standard',
+  lyricOn: readLyricPrefs().on,
+  lyricSize: readLyricPrefs().size,
+  lyricOffset: readLyricPrefs().offset,
+  lyricBilingual: readLyricPrefs().bilingual,
+  sinkId: null,
   cover: null,
   error: null,
 
@@ -194,6 +264,24 @@ export const useMusicPlayer = create<MusicPlayerState>((set, get) => ({
   },
   setRefresh: (refresh) => set({ refresh }),
   setFullscreen: (fullscreen) => set({ fullscreen }),
+  setStageMode: (stageMode) => set({ stageMode }),
+  setLyricOn: (lyricOn) => {
+    set({ lyricOn });
+    writeLyricPrefs({ on: lyricOn, size: get().lyricSize, offset: get().lyricOffset, bilingual: get().lyricBilingual });
+  },
+  setLyricSize: (lyricSize) => {
+    set({ lyricSize });
+    writeLyricPrefs({ on: get().lyricOn, size: lyricSize, offset: get().lyricOffset, bilingual: get().lyricBilingual });
+  },
+  setLyricOffset: (lyricOffset) => {
+    set({ lyricOffset });
+    writeLyricPrefs({ on: get().lyricOn, size: get().lyricSize, offset: lyricOffset, bilingual: get().lyricBilingual });
+  },
+  setLyricBilingual: (lyricBilingual) => {
+    set({ lyricBilingual });
+    writeLyricPrefs({ on: get().lyricOn, size: get().lyricSize, offset: get().lyricOffset, bilingual: lyricBilingual });
+  },
+  setSinkId: (sinkId) => set({ sinkId }),
   setCover: (cover) => set({ cover }),
   setError: (error) => set({ error }),
 
