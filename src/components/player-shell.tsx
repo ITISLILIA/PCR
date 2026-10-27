@@ -12,6 +12,7 @@ import {
 } from '@/lib/video-prefetcher';
 import { loadCacheSettings } from '@/lib/video-cache';
 import { formatTime } from '@/lib/utils';
+import './player-cinema.css';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import {
   findActiveSegment,
@@ -124,6 +125,8 @@ export function PlayerShell({
   hasPrevEpisode,
   hasNextEpisode,
 }: PlayerShellProps) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const ambientRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const artRef = useRef<any>(null);
@@ -530,7 +533,7 @@ export function PlayerShell({
       playsInline: true,
       airplay: true,
       hotkey: false,
-      theme: '#2563eb',
+      theme: '#C8A96A',
       lang: navigator.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
       moreVideoAttr: { crossOrigin: 'anonymous', playsInline: true },
       // 上/下集放在播放键右侧：换集是看剧最高频的动作，不该让用户滚回页面下方找按钮
@@ -832,6 +835,45 @@ export function PlayerShell({
     };
     document.addEventListener('keydown', shortcuts);
 
+    // —— 画面外环境辉光：真实取画面主色 ——
+    // 每 1.5s 把当前帧画到 12x12 画布上求平均色（加权，暗部权重低，避免黑场把辉光拉没）。
+    // 跨域未开 CORS 的流会污染画布，drawImage 之后 getImageData 抛错 —— 这种情况静默放弃，
+    // 保留 CSS 里的默认回落色，绝不伪造一个颜色充数。
+    const glowCanvas = document.createElement('canvas');
+    glowCanvas.width = 12;
+    glowCanvas.height = 12;
+    const glowCtx = glowCanvas.getContext('2d', { willReadFrequently: true });
+    const node = ambientRef.current;
+    let glowR = 200, glowG = 169, glowB = 106; // 默认香槟金
+    const sampleAmbient = () => {
+      const video = art.video;
+      if (!video || !glowCtx || !node || !video.videoWidth) return;
+      try {
+        glowCtx.drawImage(video, 0, 0, glowCanvas.width, glowCanvas.height);
+        const data = glowCtx.getImageData(0, 0, glowCanvas.width, glowCanvas.height).data;
+        let r = 0, g = 0, b = 0, w = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+          // 近黑像素（黑边/暗场）几乎不贡献颜色，否则整场电影的辉光都被压成灰
+          const weight = lum < 24 ? 0.15 : 1;
+          r += data[i] * weight; g += data[i + 1] * weight; b += data[i + 2] * weight; w += weight;
+        }
+        if (!w) return;
+        const tr = Math.round(r / w), tg = Math.round(g / w), tb = Math.round(b / w);
+        // 缓动逼近：辉光是氛围，不该跟着剪辑一帧一跳
+        glowR += (tr - glowR) * 0.25;
+        glowG += (tg - glowG) * 0.25;
+        glowB += (tb - glowB) * 0.25;
+        node.style.setProperty('--cinema-glow', `${Math.round(glowR)} ${Math.round(glowG)} ${Math.round(glowB)}`);
+      } catch {
+        /* 画布被跨域污染：保留回落色 */
+      }
+    };
+    const glowTimer = setInterval(sampleAmbient, 1500);
+    // 辉光只在真正播放起来之后亮起，避免起播黑屏时先泛出一层光
+    const enableAmbient = () => ambientRef.current?.classList.add('cinema-ambient-on');
+    art.on('video:playing', enableAmbient);
+
     // —— 移动端长按 3 倍速 ——
     let longPressTimer: ReturnType<typeof setTimeout> | null = null;
     let isLongPress = false;
@@ -843,15 +885,18 @@ export function PlayerShell({
     let controlHideTimer: ReturnType<typeof setTimeout> | null = null;
     const showControlsOnPointerMove = () => {
       art.controls.show = true;
+      stageRef.current?.classList.remove('cinema-stage-idle');
       if (controlHideTimer) clearTimeout(controlHideTimer);
       controlHideTimer = setTimeout(() => {
         if (!art.setting.show) art.controls.show = false;
-      }, 800);
+        stageRef.current?.classList.add('cinema-stage-idle');
+      }, 2500);
     };
     const hideControlsOnMouseLeave = () => {
       if (controlHideTimer) clearTimeout(controlHideTimer);
       controlHideTimer = null;
       art.controls.show = false;
+      stageRef.current?.classList.add('cinema-stage-idle');
     };
     // 触屏不监听 mousemove/mouseleave，也跳过初始显示：iOS 点按视频的合成事件
     // 序列是 mousemove → click，若 mousemove 先把 show 置 true，紧跟的 ArtPlayer
@@ -926,6 +971,7 @@ export function PlayerShell({
       el?.removeEventListener('mousemove', showControlsOnPointerMove);
       el?.removeEventListener('mouseleave', hideControlsOnMouseLeave);
       if (controlHideTimer) clearTimeout(controlHideTimer);
+      clearInterval(glowTimer);
       restoreCleanupRef.current?.();
       restoreCleanupRef.current = null;
       Artplayer.CONTROL_HIDE_TIME = ART_DEFAULT_CONTROL_HIDE_MS;
@@ -994,7 +1040,10 @@ export function PlayerShell({
   }, [adFilter]);
 
   return (
-    <div className="relative w-full h-full">
+    <div ref={stageRef} className="cinema-stage relative w-full h-full">
+      {/* 画面外环境辉光：颜色由 JS 按画面主色写入 --cinema-glow */}
+      <div ref={ambientRef} className="cinema-ambient" aria-hidden="true" />
+      <div className="cinema-frame absolute inset-0">
       <div ref={containerRef} className="w-full h-full" style={{ WebkitTouchCallout: 'none' }} />
       {showPoster && !error && (
         <div
@@ -1062,6 +1111,7 @@ export function PlayerShell({
           自动连播已开启
         </div>
       )}
+      </div>
     </div>
   );
 }

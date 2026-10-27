@@ -1,0 +1,529 @@
+/*
+ * 影院播放器皮肤（player-shell）
+ * ------------------------------------------------------------------
+ * 目标：顶级私人影院 + 专业后期监看 + Apple 极简。
+ * 基调：深黑 / 石墨灰，点缀极克制的香槟金 #C8A96A、冷白、低饱和紫蓝。
+ *
+ * 明确不做：霓虹描边、密集边框、夸张弹跳、无意义粒子、过度外发光。
+ * 所有持续动画都尊重 prefers-reduced-motion（见文件末尾）。
+ */
+
+/* ————— 0. 变量与 ArtPlayer 内建 DOM 接管 —————
+ * ArtPlayer 自带一套 --art-* 变量，这里不动它的 DOM 结构，
+ * 只把配色/尺寸改成影院基调（香槟金 + 冷白 + 近纯黑 + 石墨灰）。
+ */
+.cinema-stage {
+  --cinema-gold: 200 169 106;      /* #C8A96A 香槟金 */
+  --cinema-cold: 226 234 246;      /* 冷白 */
+  --cinema-ink: 8 10 13;           /* 近纯黑 */
+  --cinema-graphite: 26 29 34;     /* 石墨灰 */
+  --cinema-haze: 108 118 168;      /* 低饱和紫蓝环境光 */
+}
+
+.art-video-player {
+  background: #000 !important;
+  --art-theme: rgb(var(--cinema-gold));
+  --art-progress-color: rgb(var(--cinema-gold));
+  --art-highlight-color: rgb(var(--cinema-gold));
+  --art-loaded-color: rgba(var(--cinema-cold) / 0.26);
+  --art-hover-color: rgba(var(--cinema-cold) / 0.1);
+  --art-font-color: rgba(var(--cinema-cold) / 0.82);
+  --art-background-color: rgba(12, 14, 18, 0.9);
+  --art-widget-background: rgba(12, 14, 18, 0.92);
+  --art-tip-background: rgba(10, 12, 16, 0.88);
+  --art-text-shadow-color: rgba(0, 0, 0, 0.8);
+  --art-border-radius: 8px;
+  --art-padding: 0 12px;
+  --art-transition-duration: 0.2s;
+  --art-control-height: 46px;
+  --art-control-opacity: 0.85;
+  --art-indicator-size: 11px;
+  --art-progress-height: 3px;
+  --art-bottom-gap: 0px;
+  --art-bottom-height: 46px;
+}
+
+/* 底部渐变压暗：保证冷白图标在亮画面上也读得清（替代纯色底） */
+.art-video-player .art-bottom {
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.58) 48%, rgba(0, 0, 0, 0.88) 100%) !important;
+  padding-bottom: 4px;
+}
+
+/* 进度条：静止纤细，hover 增粗，播放位置发光 */
+.art-video-player .art-progress {
+  height: 16px;
+}
+.art-video-player .art-progress-played,
+.art-video-player .art-progress-loaded,
+.art-video-player .art-progress-highlight {
+  transition: height 160ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.art-video-player .art-progress:hover .art-progress-played,
+.art-video-player .art-progress:hover .art-progress-loaded { height: 5px; }
+.art-video-player .art-progress-played {
+  background-image: linear-gradient(90deg, rgba(var(--cinema-cold) / 0.72), rgb(var(--cinema-gold))) !important;
+  box-shadow: 0 0 10px -1px rgba(var(--cinema-gold) / 0.55);
+}
+.art-video-player .art-progress-indicator {
+  box-shadow: 0 0 0 3px rgba(var(--cinema-gold) / 0.26), 0 0 14px 1px rgba(var(--cinema-gold) / 0.45);
+  transition: transform 160ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 160ms ease-out;
+  opacity: 0;
+}
+.art-video-player .art-progress:hover .art-progress-indicator { opacity: 1; }
+
+/* 悬浮时间提示：玻璃材质 + 等宽数字 */
+.art-video-player .art-progress-tip {
+  border-radius: 7px;
+  border: 1px solid rgba(var(--cinema-cold) / 0.14);
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 14px 34px -12px rgba(0, 0, 0, 0.9);
+}
+
+/* 控制按钮：默认半透明冷白，hover 提亮，按下微缩，焦点香槟金描边 */
+.art-video-player .art-control {
+  transition: color 160ms ease-out, transform 160ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 160ms ease-out;
+}
+.art-video-player .art-control:hover { color: rgb(var(--cinema-cold)); }
+.art-video-player .art-control:active { transform: scale(0.94); }
+.art-video-player .art-control:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(var(--cinema-gold) / 0.85);
+}
+.art-video-player .art-control-art-current { color: rgb(var(--cinema-gold)); }
+
+/* 音量条：与进度条同一语言 */
+.art-video-player .art-volume-slider { border-radius: 999px; }
+.art-video-player .art-volume-inner,
+.art-video-player .art-volume-loaded { border-radius: 999px; }
+.art-video-player .art-volume-handle {
+  box-shadow: 0 0 0 3px rgba(var(--cinema-gold) / 0.24);
+}
+
+/* 设置面板：玻璃材质 + 香槟金选中态 */
+.art-video-player .art-settings,
+.art-video-player .art-selector,
+.art-video-player .art-contextmenus {
+  background: rgba(12, 14, 18, 0.92) !important;
+  backdrop-filter: blur(18px) saturate(1.15);
+  border: 1px solid rgba(var(--cinema-cold) / 0.12);
+  border-radius: 10px;
+  box-shadow: 0 24px 56px -18px rgba(0, 0, 0, 0.92);
+  color: rgba(var(--cinema-cold) / 0.82);
+}
+.art-video-player .art-setting-item:hover,
+.art-video-player .art-selector-item:hover { background: rgba(var(--cinema-cold) / 0.08); color: rgb(var(--cinema-cold)); }
+.art-video-player .art-setting-item.art-current,
+.art-video-player .art-selector-item.art-current { color: rgb(var(--cinema-gold)); }
+
+/* 加载指示：换成胶片光影条（旋转圈由 .cinema-filmstrip 替代，这里只做兜底） */
+.art-video-player .art-loading {
+  width: 100%; height: 100%;
+}
+
+/* 顶部标题 / 遮罩层 */
+.art-video-player .art-mask { background: rgba(0, 0, 0, 0.45); }
+
+/* ————— 1. 舞台：多层纵深背景（纯黑 → 石墨灰）+ 轻微颗粒 + 模糊光斑 ————— */
+.cinema-stage {
+  position: relative;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(var(--cinema-graphite) / 0.85) 0%, rgba(0, 0, 0, 0) 62%),
+    radial-gradient(90% 70% at 50% 110%, rgba(var(--cinema-haze) / 0.16) 0%, rgba(0, 0, 0, 0) 60%),
+    linear-gradient(180deg, #05070a 0%, #000000 55%, #05070a 100%);
+}
+
+/* 颗粒层：极轻，只在暗部可见，避免脏化画面 */
+.cinema-stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.05;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ————— 2. 画面外环境辉光：跟随画面主色低频变化（JS 写 --cinema-glow）————— */
+.cinema-ambient {
+  position: absolute;
+  inset: -8%;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  filter: blur(58px);
+  transform: translateZ(0);
+  /* 默认回落色（画面取色失败 / 跨域污染时）：香槟金 + 紫蓝的低强度混合 */
+  background:
+    radial-gradient(60% 55% at 50% 50%, rgba(var(--cinema-glow, 200 169 106) / 0.5) 0%, rgba(0, 0, 0, 0) 70%);
+  transition: opacity 700ms ease, background-color 900ms ease;
+}
+.cinema-ambient-on { opacity: 0.55; }
+
+/* ————— 3. 画面容器：边缘柔和渐变阴影 + 极弱外辉光 ————— */
+.cinema-frame {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000;
+  box-shadow:
+    0 0 0 1px rgba(var(--cinema-cold) / 0.06),
+    0 26px 70px -28px rgba(0, 0, 0, 0.95),
+    0 2px 10px -2px rgba(0, 0, 0, 0.7);
+}
+.cinema-frame::after {
+  /* 画面内缘的柔和压暗，模拟影院银幕的遮幅收边 */
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  border-radius: 10px;
+  box-shadow: inset 0 0 90px 22px rgba(0, 0, 0, 0.55);
+}
+
+/* ————— 4. 控制条：300ms 柔和位移 + 透明度渐变浮现 ————— */
+.cinema-controls {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  z-index: 12;
+  padding: 26px 14px 12px;
+  /* 底部渐变压暗，保证冷白图标在亮画面上也读得清 */
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.55) 45%, rgba(0, 0, 0, 0.86) 100%);
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 300ms cubic-bezier(0.22, 0.61, 0.36, 1), transform 300ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.cinema-controls-hidden {
+  opacity: 0;
+  transform: translateY(12px);
+  pointer-events: none;
+}
+/* 鼠标静止淡出后隐藏指针，回到纯观影态 */
+.cinema-stage-idle { cursor: none; }
+
+/* ————— 5. 进度条：纤细香槟金高亮 + 更暗半透明灰缓冲 + 发光圆点 ————— */
+.cinema-progress {
+  position: relative;
+  height: 18px;                 /* 命中区域 */
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+.cinema-progress-track {
+  position: relative;
+  width: 100%;
+  height: 3px;                  /* 静止态纤细 */
+  border-radius: 999px;
+  background: rgba(var(--cinema-cold) / 0.18);
+  overflow: visible;
+  transition: height 160ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.cinema-progress:hover .cinema-progress-track,
+.cinema-progress-dragging .cinema-progress-track { height: 5px; }
+
+.cinema-progress-buffer {
+  position: absolute;
+  top: 0; left: 0; bottom: 0;
+  border-radius: 999px;
+  /* 缓冲段比已播段更暗、更灰 */
+  background: rgba(var(--cinema-cold) / 0.26);
+  transition: width 260ms linear;
+}
+.cinema-progress-played {
+  position: absolute;
+  top: 0; left: 0; bottom: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(var(--cinema-cold) / 0.75), rgb(var(--cinema-gold)));
+  box-shadow: 0 0 10px -1px rgba(var(--cinema-gold) / 0.5);
+}
+.cinema-progress-thumb {
+  position: absolute;
+  top: 50%;
+  width: 11px; height: 11px;
+  margin-left: -5.5px;
+  border-radius: 999px;
+  background: rgb(var(--cinema-cold));
+  transform: translateY(-50%) scale(0.72);
+  opacity: 0;
+  box-shadow: 0 0 0 3px rgba(var(--cinema-gold) / 0.28), 0 0 14px 1px rgba(var(--cinema-gold) / 0.45);
+  transition: opacity 160ms ease-out, transform 160ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.cinema-progress:hover .cinema-progress-thumb,
+.cinema-progress-dragging .cinema-progress-thumb { opacity: 1; transform: translateY(-50%) scale(1); }
+
+/* ————— 6. 悬浮预览卡：真实帧 + 玻璃模糊 + 精确时间戳 ————— */
+.cinema-preview {
+  position: absolute;
+  bottom: 26px;
+  transform: translateX(-50%);
+  z-index: 20;
+  pointer-events: none;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(12, 14, 18, 0.82);
+  backdrop-filter: blur(14px) saturate(1.1);
+  border: 1px solid rgba(var(--cinema-cold) / 0.14);
+  box-shadow: 0 18px 44px -14px rgba(0, 0, 0, 0.9), 0 2px 8px rgba(0, 0, 0, 0.6);
+  animation: cinema-preview-in 160ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+@keyframes cinema-preview-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(6px); }
+  to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+.cinema-preview-frame {
+  display: block;
+  width: 168px;
+  height: 94px;
+  object-fit: cover;
+  background: #000;
+}
+.cinema-preview-time {
+  padding: 4px 0 6px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: rgba(var(--cinema-cold) / 0.92);
+}
+
+/* ————— 7. 图标按钮：统一细线体系 + 七种交互状态 ————— */
+.cinema-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px; height: 38px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: rgba(var(--cinema-cold) / 0.82);
+  cursor: pointer;
+  transition: background-color 160ms ease-out, color 160ms ease-out, transform 160ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 160ms ease-out;
+  -webkit-tap-highlight-color: transparent;
+}
+.cinema-btn:hover  { background: rgba(var(--cinema-cold) / 0.1); color: rgb(var(--cinema-cold)); }
+.cinema-btn:active { transform: scale(0.94); background: rgba(var(--cinema-cold) / 0.16); }
+.cinema-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(var(--cinema-gold) / 0.85);
+  color: rgb(var(--cinema-cold));
+}
+.cinema-btn-active { color: rgb(var(--cinema-gold)); background: rgba(var(--cinema-gold) / 0.12); }
+.cinema-btn:disabled { opacity: 0.32; cursor: default; }
+.cinema-btn:disabled:hover { background: transparent; color: rgba(var(--cinema-cold) / 0.82); }
+.cinema-btn svg { width: 19px; height: 19px; display: block; }
+
+/* 主播放键：圆形玻璃材质 + 柔和高光 + 微妙立体边缘 */
+.cinema-play {
+  width: 46px; height: 46px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(var(--cinema-cold) / 0.2), rgba(var(--cinema-cold) / 0.08));
+  border: 1px solid rgba(var(--cinema-cold) / 0.16);
+  backdrop-filter: blur(10px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+    0 6px 18px -8px rgba(0, 0, 0, 0.8);
+}
+.cinema-play:hover {
+  background: linear-gradient(180deg, rgba(var(--cinema-cold) / 0.3), rgba(var(--cinema-cold) / 0.12));
+}
+.cinema-play svg { width: 22px; height: 22px; }
+
+/* ————— 8. 点击播放：中央图标缩放反馈后融入画面 ————— */
+.cinema-pulse {
+  position: absolute;
+  left: 50%; top: 50%;
+  z-index: 14;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  width: 76px; height: 76px;
+  margin: -38px 0 0 -38px;
+  border-radius: 999px;
+  color: rgba(var(--cinema-cold) / 0.95);
+  background: rgba(10, 12, 16, 0.42);
+  backdrop-filter: blur(6px);
+  box-shadow: inset 0 0 0 1px rgba(var(--cinema-cold) / 0.14);
+  animation: cinema-pulse 520ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+@keyframes cinema-pulse {
+  0%   { opacity: 0;    transform: scale(0.62); }
+  22%  { opacity: 1;    transform: scale(1.06); }
+  45%  { opacity: 0.95; transform: scale(0.98); }
+  100% { opacity: 0;    transform: scale(1.24); }
+}
+.cinema-pulse svg { width: 32px; height: 32px; }
+
+/* ————— 9. 加载：电影胶片式光影过渡（不转圈） ————— */
+.cinema-loader {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.28);
+}
+.cinema-filmstrip {
+  display: flex;
+  gap: 7px;
+  padding: 9px 13px;
+  border-radius: 8px;
+  background: rgba(10, 12, 16, 0.42);
+  backdrop-filter: blur(8px);
+  box-shadow: inset 0 0 0 1px rgba(var(--cinema-cold) / 0.1);
+}
+.cinema-filmstrip i {
+  width: 4px; height: 17px;
+  border-radius: 2px;
+  background: rgba(var(--cinema-cold) / 0.22);
+  animation: cinema-strip 1150ms ease-in-out infinite;
+}
+.cinema-filmstrip i:nth-child(2) { animation-delay: 110ms; }
+.cinema-filmstrip i:nth-child(3) { animation-delay: 220ms; }
+.cinema-filmstrip i:nth-child(4) { animation-delay: 330ms; }
+.cinema-filmstrip i:nth-child(5) { animation-delay: 440ms; }
+@keyframes cinema-strip {
+  0%, 100% { background: rgba(var(--cinema-cold) / 0.2);  transform: scaleY(0.82); }
+  50%      { background: rgba(var(--cinema-gold) / 0.9);  transform: scaleY(1.12); }
+}
+
+/* ————— 10. 缓冲：精密环形指示 + 细微流动高光 ————— */
+.cinema-buffer {
+  position: absolute;
+  left: 50%; top: 50%;
+  z-index: 15;
+  width: 54px; height: 54px;
+  margin: -27px 0 0 -27px;
+  pointer-events: none;
+}
+.cinema-buffer circle {
+  fill: none;
+  stroke-linecap: round;
+}
+.cinema-buffer-track { stroke: rgba(var(--cinema-cold) / 0.16); stroke-width: 2.5; }
+.cinema-buffer-arc {
+  stroke: rgb(var(--cinema-gold));
+  stroke-width: 2.5;
+  transform-origin: 50% 50%;
+  animation: cinema-spin 1000ms linear infinite;
+}
+@keyframes cinema-spin { to { transform: rotate(360deg); } }
+
+/* ————— 11. 设置面板：从对应图标旁展开，低弹性缓动 ————— */
+.cinema-menu {
+  position: absolute;
+  bottom: 52px;
+  right: 0;
+  min-width: 168px;
+  z-index: 30;
+  padding: 6px;
+  border-radius: 12px;
+  background: rgba(14, 17, 22, 0.9);
+  backdrop-filter: blur(18px) saturate(1.15);
+  border: 1px solid rgba(var(--cinema-cold) / 0.12);
+  box-shadow: 0 24px 56px -18px rgba(0, 0, 0, 0.92), 0 2px 10px rgba(0, 0, 0, 0.55);
+  transform-origin: bottom right;
+  animation: cinema-menu-in 220ms cubic-bezier(0.16, 0.84, 0.44, 1);
+}
+@keyframes cinema-menu-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.cinema-menu-title {
+  padding: 6px 10px 5px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(var(--cinema-cold) / 0.5);
+}
+.cinema-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(var(--cinema-cold) / 0.78);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+.cinema-menu-item:hover { background: rgba(var(--cinema-cold) / 0.08); color: rgb(var(--cinema-cold)); }
+.cinema-menu-item:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(var(--cinema-gold) / 0.8); }
+.cinema-menu-item[data-active='true'] { color: rgb(var(--cinema-gold)); background: rgba(var(--cinema-gold) / 0.1); }
+.cinema-menu-item:disabled { opacity: 0.35; cursor: default; }
+.cinema-menu-check { font-size: 11px; opacity: 0.9; }
+
+/* ————— 12. 时间文本：等宽数字，避免跳字抖动 ————— */
+.cinema-time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: rgba(var(--cinema-cold) / 0.72);
+  padding: 0 4px;
+  user-select: none;
+}
+.cinema-title {
+  font-size: 13px;
+  color: rgba(var(--cinema-cold) / 0.9);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ————— 13. 音量：横向滑杆，与进度条同一语言 ————— */
+.cinema-volume {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.cinema-volume-track {
+  width: 0;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(var(--cinema-cold) / 0.18);
+  opacity: 0;
+  overflow: hidden;
+  transition: width 220ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 200ms ease-out;
+}
+.cinema-volume:hover .cinema-volume-track,
+.cinema-volume:focus-within .cinema-volume-track { width: 68px; opacity: 1; }
+.cinema-volume-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(var(--cinema-cold) / 0.7), rgb(var(--cinema-gold)));
+  transition: width 140ms ease-out;
+}
+
+/* ————— 14. 移动端：收起次要控件，保证不溢出不重叠 ————— */
+@media (max-width: 640px) {
+  .cinema-controls { padding: 22px 8px 8px; }
+  .cinema-btn { width: 34px; height: 34px; }
+  .cinema-play { width: 40px; height: 40px; }
+  .cinema-time { font-size: 11px; padding: 0 2px; }
+  /* 竖屏空间只够核心控件，次要项收起但功能仍在菜单里 */
+  .cinema-btn-secondary { display: none !important; }
+  .cinema-preview { display: none; }
+}
+
+/* ————— 15. 无障碍：尊重减少动态效果偏好 ————— */
+@media (prefers-reduced-motion: reduce) {
+  .cinema-ambient,
+  .cinema-controls,
+  .cinema-progress-track,
+  .cinema-progress-thumb,
+  .cinema-btn,
+  .cinema-preview,
+  .cinema-menu { transition-duration: 1ms !important; animation: none !important; }
+  .cinema-filmstrip i { animation: none !important; background: rgba(var(--cinema-cold) / 0.4); }
+  .cinema-buffer-arc { animation: none !important; }
+}
