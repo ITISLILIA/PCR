@@ -19,19 +19,23 @@ import type {
 } from '@/lib/types';
 
 /**
- * 音源目录：这里刻意复制「网易云 / Joox」两条元数据，而**不从** src/lib/music/sources.ts 引入。
+ * 音源目录：这里刻意复制「网易云 / Joox / 酷我」三条元数据，而**不从** src/lib/music/sources.ts 引入。
  * 原因：sources.ts 依赖 fetch-utils → ssrf（node:dns/promises），把服务端模块拉进客户端
  * 组件会让 webpack 报 UnhandledSchemeError。UI 只关心展示名与 key，重复这几行更安全。
  */
-export type ClientMusicSourceKey = 'netease' | 'joox';
+export type ClientMusicSourceKey = 'netease' | 'joox' | 'kuwo';
 
 export const CLIENT_MUSIC_SOURCES: readonly { key: ClientMusicSourceKey; name: string }[] = [
   { key: 'netease', name: '网易云' },
   { key: 'joox', name: 'Joox' },
+  { key: 'kuwo', name: '酷我' },
 ] as const;
 
 export function normalizeClientSourceKey(input: string | null | undefined): ClientMusicSourceKey {
-  return (input || '').trim().toLowerCase() === 'joox' ? 'joox' : 'netease';
+  const v = (input || '').trim().toLowerCase();
+  if (v === 'joox') return 'joox';
+  if (v === 'kuwo' || v === '酷我') return 'kuwo';
+  return 'netease';
 }
 
 export class MusicApiError extends Error {
