@@ -7,9 +7,21 @@
  *   它是**唯一能拿到 mp3 直链**的通道（types=url 返回带时效签名的 126.net 直链）。
  * - 网易云官方接口 music.163.com/api 的搜索/歌词免登录可用，但
  *   /api/song/enhance/player/url 对无 cookie 请求返回 url:null（code 404）——拿不到直链。
+ * - 酷我（kuwo）走 kuwoMusicApi 公共部署 http://kuwo.bfmzdx.cn（**http 不是 https**，同源 bfmzdx.cn），
+ *   三条腿实测可用：
+ *     1) 搜索  GET /kuwo/search/searchMusicBykeyWord?key=<中文关键词>
+ *          → {data:{list:[{pic,name,artist,rid},...]}}（30 条）。
+ *          rid 形如 973001-C41E80A18D1448FA47086372999C7F43（纯字符串含连字符，不是纯数字）。
+ *     2) 播放  GET /kuwo/url?mid=<rid>
+ *          → {data:{code:200,url:'http://fsmobile.kugou.com/....mp3'}}。
+ *          真实 mp3（ID3 v2.3.0，支持 Range 206）；**mp3 直链来自酷狗 CDN**（fsmobile.kugou.com）。
+ *          data.code 必须是 200 才有 url，否则降级（当作无直链处理）。
+ *     3) 歌词  GET /kuwo/lrc?musicId=<rid>
+ *          → {data:{lrclist:[{time:'0',lineLyric:'...'},...]}}（time 是秒字符串）。
+ *          适配器把 lrclist 转成标准 LRC 文本，复用现有 MusicLyric.lrc 结构。
  *
- * 因此「音源」对用户只暴露两个：网易云（netease）与 Joox；
- * gdstudio 只是这两个音源背后的取链通道，不作为独立音源出现在 UI 上。
+ * 因此「音源」对用户暴露三个：网易云（netease）、Joox、酷我（kuwo）；
+ * gdstudio 只是前两个音源背后的取链通道，不作为独立音源出现在 UI 上。
  */
 
 import type { MusicTrack, MusicUrlResult, MusicLyric } from '@/lib/types';
@@ -17,14 +29,14 @@ import { fetchUpstream } from '@/lib/fetch-utils';
 import { builtinMusicSources } from './source-registry';
 
 /** 内部音源枚举：与 MusicTrack.source 一致 */
-export type MusicSourceKey = 'netease' | 'joox';
+export type MusicSourceKey = 'netease' | 'joox' | 'kuwo';
 
-export const MUSIC_SOURCE_KEYS: readonly MusicSourceKey[] = ['netease', 'joox'] as const;
+export const MUSIC_SOURCE_KEYS: readonly MusicSourceKey[] = ['netease', 'joox', 'kuwo'] as const;
 
 export interface MusicSourceMeta {
   key: MusicSourceKey;
   name: string;
-  /** 榜单是否可用（netease 有官方榜单，joox 无稳定的公开榜单接口） */
+  /** 榜单是否可用（netease 有官方榜单，joox 无稳定的公开榜单接口，kuwo 本次先不做榜单） */
   charts: boolean;
 }
 
@@ -36,6 +48,7 @@ export interface MusicSourceMeta {
 const DISPLAY_NAME: Record<MusicSourceKey, string> = {
   netease: '网易云',
   joox: 'Joox',
+  kuwo: '酷我',
 };
 
 /**
@@ -48,6 +61,7 @@ const DISPLAY_NAME: Record<MusicSourceKey, string> = {
 const REGISTRY_KEY: Record<MusicSourceKey, string> = {
   netease: 'gdstudio',
   joox: 'netease-cloud',
+  kuwo: 'kuwo',
 };
 
 /**
@@ -61,6 +75,7 @@ export const MUSIC_SOURCES: readonly MusicSourceMeta[] = (() => {
     const entry = registry.find((s) => s.key === REGISTRY_KEY[key]);
     // 注册表里被显式停用的音源不在 UI 出现（enabled === false）
     if (entry && entry.enabled === false) continue;
+    // charts：仅网易云有官方榜单；joox 无稳定公开榜单接口，kuwo 本次先不做榜单
     out.push({ key, name: DISPLAY_NAME[key] ?? entry?.name ?? key, charts: key === 'netease' });
   }
   return out;
@@ -69,17 +84,20 @@ export const MUSIC_SOURCES: readonly MusicSourceMeta[] = (() => {
 /** 音源的 API 端点（从注册表取，供服务端适配器使用；未配置时回退常量） */
 export function musicSourceEndpoint(key: MusicSourceKey): string {
   const entry = builtinMusicSources().find((s) => s.key === REGISTRY_KEY[key]);
-  return entry?.url || GD_API;
+  // 未配置时的回退常量：酷我指向 kuwoMusicApi，其余指向 gdstudio 聚合
+  return entry?.url || (key === 'kuwo' ? KUWO_API : GD_API);
 }
 
 export function isMusicSourceKey(v: unknown): v is MusicSourceKey {
-  return v === 'netease' || v === 'joox';
+  return v === 'netease' || v === 'joox' || v === 'kuwo';
 }
 
 /** 把各种别名归一化成内部枚举（URL 参数、用户设置都可能传 gdstudio / netease-cloud 等） */
 export function normalizeMusicSourceKey(input: string | null | undefined): MusicSourceKey {
   const v = (input || '').trim().toLowerCase();
   if (v === 'joox') return 'joox';
+  // kuwo / 酷我 均视为酷我
+  if (v === 'kuwo' || v === '酷我') return 'kuwo';
   // netease / netease-cloud / gdstudio / 网易云 均视为网易云
   return 'netease';
 }
@@ -93,6 +111,8 @@ export function musicSourceName(key: string): string {
 export const GD_API = 'https://music-api.gdstudio.xyz/api.php';
 /** 网易云官方接口（搜索/歌词） */
 export const NETEASE_API = 'https://music.163.com/api';
+/** 酷我音乐 API（kuwoMusicApi 公共部署；**http 不是 https**） */
+export const KUWO_API = 'http://kuwo.bfmzdx.cn';
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
@@ -347,9 +367,150 @@ async function gdLyric(source: MusicSourceKey, id: string): Promise<MusicLyric> 
   };
 }
 
-// —— 两个音源适配器 ——
+// —— 酷我（kuwoMusicApi）通道 ——
+
+/** kuwo /kuwo/search/searchMusicBykeyWord 的单条结果 */
+export interface KuwoSearchItem {
+  rid?: string | number;
+  name?: string;
+  artist?: string;
+  pic?: string;
+  album?: string;
+  duration?: string | number;
+}
+
+/**
+ * 酷我搜索。
+ * 端点：GET /kuwo/search/searchMusicBykeyWord?key=<关键词>
+ * 返回 {data:{list:[{pic,name,artist,rid},...]}}（30 条）。
+ * rid 形如 973001-C41E80A18D1448FA47086372999C7F43（纯字符串含连字符）。
+ * 该接口不支持分页，limit 只做本地截断（对齐其它音源的上限语义）。
+ */
+async function kuwoSearch(keyword: string, limit: number): Promise<MusicTrack[]> {
+  const sp = new URLSearchParams({ key: keyword });
+  const data = await upstreamJson<{ data?: { list?: KuwoSearchItem[] } }>(
+    musicSourceEndpoint('kuwo') + '/kuwo/search/searchMusicBykeyWord?' + sp.toString()
+  );
+  const rawList = data?.data?.list;
+  if (!Array.isArray(rawList)) throw new Error('酷我返回格式异常');
+  const cap = Math.min(50, Math.max(1, limit));
+  const out: MusicTrack[] = [];
+  for (const raw of rawList) {
+    const t = normalizeKuwoTrack(raw);
+    if (t) out.push(t);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
+/** 归一化 kuwo 搜索条目：rid 一律存字符串（含连字符，绝不能当数字处理） */
+export function normalizeKuwoTrack(raw: KuwoSearchItem): MusicTrack | null {
+  const rid = raw?.rid == null ? '' : String(raw.rid).trim();
+  const name = (raw?.name || '').trim();
+  if (!rid || !name) return null;
+  return {
+    sourceKey: 'kuwo',
+    id: rid,
+    source: 'kuwo',
+    name,
+    artist: asArtistList(raw.artist),
+    album: (raw.album || '').trim(),
+    // pic 是完整封面 URL，直接当 picId 存（kuwoAdapter.pic 会原样返回）
+    picId: raw.pic ? String(raw.pic) : undefined,
+    urlId: rid,
+    lyricId: rid,
+    duration: kuwoDurationSeconds(raw.duration),
+  };
+}
+
+/** kuwo 的 duration 可能是秒字符串/数字，也可能缺失；统一成秒（取不到为 0） */
+function kuwoDurationSeconds(v: unknown): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? parseFloat(v) : NaN;
+  // 保留小数秒（kuwo lrclist 的 time 是秒字符串，含小数），不要四舍五入到整秒
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+interface KuwoUrlPayload {
+  data?: { code?: number; url?: string; msg?: string };
+}
+
+/**
+ * 酷我取直链。GET /kuwo/url?mid=<rid> → {data:{code:200,url:'http://fsmobile.kugou.com/....mp3'}}。
+ * data.code 必须是 200 才有 url，否则降级（返回 error 而非抛错，走 server.ts 的候选回退）。
+ * 直链来自酷狗 CDN（fsmobile.kugou.com），真实 mp3（ID3 v2.3.0，支持 Range 206）。
+ */
+async function kuwoUrl(rid: string, br: number): Promise<MusicUrlResult> {
+  const sp = new URLSearchParams({ mid: rid });
+  const data = await upstreamJson<KuwoUrlPayload>(
+    musicSourceEndpoint('kuwo') + '/kuwo/url?' + sp.toString()
+  );
+  const inner = data?.data;
+  if (!inner || typeof inner !== 'object') return { br, error: '酷我返回格式异常' };
+  // data.code 必须是 200 才有 url，否则降级（版权/付费/下架曲目）
+  if (inner.code !== 200 || !inner.url) {
+    return { br, error: inner.msg || '该曲目暂无可播放地址（可能为版权付费曲目）' };
+  }
+  return { url: inner.url, br };
+}
+
+interface KuwoLyricPayload {
+  data?: { lrclist?: { time?: string | number; lineLyric?: string }[] };
+}
+
+/**
+ * 酷我歌词。GET /kuwo/lrc?musicId=<rid> → {data:{lrclist:[{time:'0',lineLyric:'...'}]}}。
+ * time 是**秒字符串**；这里转成标准 LRC 文本（[mm:ss.xx]行）复用 MusicLyric.lrc 结构。
+ */
+async function kuwoLyric(rid: string): Promise<MusicLyric> {
+  const sp = new URLSearchParams({ musicId: rid });
+  const data = await upstreamJson<KuwoLyricPayload>(
+    musicSourceEndpoint('kuwo') + '/kuwo/lrc?' + sp.toString()
+  );
+  const lrclist = data?.data?.lrclist;
+  if (!Array.isArray(lrclist)) return {};
+  const lrc = kuwoLrclistToLrc(lrclist);
+  return lrc ? { lrc } : {};
+}
+
+/** 把 kuwo 的 lrclist（time 为秒字符串）转成标准 LRC 文本；空列表返回空串 */
+export function kuwoLrclistToLrc(
+  lrclist: readonly { time?: string | number; lineLyric?: string }[]
+): string {
+  const lines: string[] = [];
+  for (const item of lrclist) {
+    const sec = kuwoDurationSeconds(item?.time);
+    const text = (item?.lineLyric ?? '').toString();
+    lines.push('[' + formatLrcTime(sec) + ']' + text);
+  }
+  return lines.join('\n');
+}
+
+/** 秒 → [mm:ss.xx]（毫秒两位，对齐标准 LRC） */
+function formatLrcTime(sec: number): string {
+  const total = Math.max(0, Math.round(sec * 100));
+  const mm = Math.floor(total / 6000);
+  const ss = Math.floor((total % 6000) / 100);
+  const xx = total % 100;
+  return String(mm).padStart(2, '0') + ':' + String(ss).padStart(2, '0') + '.' + String(xx).padStart(2, '0');
+}
+
+// —— 三个音源适配器 ——
 
 /** 网易云：搜索/取链/歌词走 gdstudio 通道，封面可按 126.net 规则直出 URL */
+/**
+ * 酷我：走 kuwoMusicApi 公共部署（KUWO_API），三条腿独立于 gdstudio。
+ * 注意 rid 是「数字-十六进制」的复合字符串（如 973001-C41E80A18D1448FA47086372999C7F43），
+ * 取链/取词都必须原样传递，不要做数字校验或截断。
+ */
+export const kuwoAdapter: MusicAdapter = {
+  key: 'kuwo',
+  search: ({ keyword, limit }) => kuwoSearch(keyword, limit),
+  resolveUrl: ({ urlId, id }, br) => kuwoUrl(urlId || id, br),
+  lyric: ({ lyricId, id }) => kuwoLyric(lyricId || id),
+  // kuwo 搜索结果的 pic 已经是完整 URL，直接放 PicSpec.url 走前端封面链路
+  pic: (picId) => (picId ? { url: picId } : null),
+};
+
 export const neteaseAdapter: MusicAdapter = {
   key: 'netease',
   search: ({ keyword, page, limit }) => gdSearch('netease', keyword, limit, page),
@@ -373,6 +534,7 @@ export const jooxAdapter: MusicAdapter = {
 export const ADAPTERS: Record<MusicSourceKey, MusicAdapter> = {
   netease: neteaseAdapter,
   joox: jooxAdapter,
+  kuwo: kuwoAdapter,
 };
 
 export function getAdapter(key: string | null | undefined): MusicAdapter {

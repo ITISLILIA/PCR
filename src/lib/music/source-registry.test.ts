@@ -12,9 +12,9 @@ import {
 } from './source-registry';
 
 describe('音源注册表', () => {
-  it('内置两个音源且默认 key 指向 gdstudio', () => {
+  it('内置三个音源且默认 key 指向 gdstudio', () => {
     const list = builtinMusicSources();
-    expect(list.map((s) => s.key)).toEqual(['gdstudio', 'netease-cloud']);
+    expect(list.map((s) => s.key)).toEqual(['gdstudio', 'netease-cloud', 'kuwo']);
     expect(DEFAULT_MUSIC_SOURCE_KEY).toBe('gdstudio');
     expect(list[0].url).toBe(GD_STUDIO_BASE);
     expect(list[0].type).toBe('gdstudio');

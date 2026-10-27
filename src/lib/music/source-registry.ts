@@ -19,6 +19,9 @@ export const DEFAULT_MUSIC_SOURCE_KEY = 'gdstudio';
 /** 内置的网易云直连适配器地址（demo 期同样指向 gdstudio 聚合，便于以后换源时不必改配置） */
 const NETEASE_CLOUD_BASE = GD_STUDIO_BASE;
 
+/** 酷我音乐 API 根地址（kuwoMusicApi 公共部署，http 而非 https） */
+export const KUWO_BASE = 'http://kuwo.bfmzdx.cn';
+
 const BUILTIN_SOURCES: readonly MusicSourceConfig[] = [
   {
     key: 'gdstudio',
@@ -36,9 +39,18 @@ const BUILTIN_SOURCES: readonly MusicSourceConfig[] = [
     enabled: true,
     searchTypes: ['song', 'album', 'artist', 'playlist'],
   },
+  {
+    // 酷我音乐（kuwoMusicApi 公共部署，三条腿实测可用，详见 sources.ts 顶部「上游实测结论」）
+    key: 'kuwo',
+    name: '酷我',
+    url: KUWO_BASE,
+    type: 'kuwo',
+    enabled: true,
+    searchTypes: ['song'],
+  },
 ];
 
-const SOURCE_TYPES: readonly MusicSourceType[] = ['gdstudio', 'netease-cloud'];
+const SOURCE_TYPES: readonly MusicSourceType[] = ['gdstudio', 'netease-cloud', 'kuwo'];
 const SEARCH_TYPES: readonly MusicSearchType[] = ['song', 'album', 'artist', 'playlist'];
 
 /** 只接受 http(s)，且不能是 javascript:/data: 等危险协议 */
