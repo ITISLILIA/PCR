@@ -136,6 +136,16 @@ export function PlayerShell({
   // 起播前的品牌占位图（沿用旧版 nomedia 素材），实际开始播放后隐藏
   const [showPoster, setShowPoster] = useState(true);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 缓冲 / 点击反馈 / 进度条悬浮预览：三个纯视觉状态，全部由真实媒体事件驱动。
+  // 不伪造预览帧：抓不到帧时只显示时间戳（跨域流画不进 canvas 是常态）。
+  const [buffering, setBuffering] = useState(false);
+  const [pulse, setPulse] = useState<{ kind: 'play' | 'pause'; id: number } | null>(null);
+  const [preview, setPreview] = useState<{ left: number; time: number; dataUrl: string; hasFrame: boolean } | null>(null);
+  const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // 影子 video 首次 hover 时还没加载完：先记下目标时间，等它能 seek 了再补画帧
+  const pendingPreviewTimeRef = useRef<number | null>(null);
 
   // 始终持有最新 props/回调，避免重建播放器
   const propsRef = useRef({
@@ -752,10 +762,16 @@ export function PlayerShell({
     art.on('video:waiting', () => {
       // 卡顿：预取临时让出带宽给播放
       getVideoPrefetcher().setThrottled(true);
+      setBuffering(true);
     });
+    art.on('video:canplay', () => setBuffering(false));
+    art.on('video:play', () => setBuffering(false));
     art.on('video:playing', () => {
       getVideoPrefetcher().setThrottled(false);
+      setBuffering(false);
     });
+    // 主动暂停不是缓冲：不能让环形指示一直转
+    art.on('video:pause', () => setBuffering(false));
     art.on('video:ended', () => {
       // finishBySkip 已经手动走过结束链路：这里不能重复触发 onEnded
       if (endedRef.current) return;
@@ -834,6 +850,100 @@ export function PlayerShell({
       }
     };
     document.addEventListener('keydown', shortcuts);
+
+    // —— 点击播放/暂停的中央脉冲反馈 ——
+    // 只在状态真的翻转后给反馈：toggle 被浏览器策略挡下（自动播放限制）时不出图形，
+    // 否则会得到一个「按了但没播」的假确认。
+    const firePulse = (kind: 'play' | 'pause') => {
+      setPulse({ kind, id: Date.now() });
+      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+      pulseTimerRef.current = setTimeout(() => setPulse(null), 520);
+    };
+    art.on('video:play', () => firePulse('play'));
+    art.on('video:pause', () => firePulse('pause'));
+
+    // —— 进度条悬浮预览：真实抓帧 ——
+    // 用一个静音的影子 video 去 seek 目标时间点，画进 canvas 当缩略图。
+    // 跨域流会污染画布（getImageData 抛错），此时只显示时间戳，绝不塞假图。
+    // ArtPlayer 会在 resize/全屏时重建控件 DOM，初始化时抓到的进度条元素可能失效。
+    // 所以监听挂在稳定的 .art-bottom 上做事件委托，每次事件现查进度条位置。
+    const bottomEl = (containerRef.current?.querySelector('.art-bottom') ??
+      null) as HTMLElement | null;
+    const findProgressEl = () =>
+      (containerRef.current?.querySelector('.art-control-progress') ?? null) as HTMLElement | null;
+    // 影子 video 必须挂自己的 Hls 实例：Chromium 的 <video> 不认 m3u8，
+    // 直接 src=清单 永远解不出帧，预览卡就只剩时间戳。
+    let shadowHls: Hls | null = null;
+    const getShadowVideo = () => {
+      if (!previewVideoRef.current) {
+        const v = document.createElement('video');
+        v.muted = true;
+        v.crossOrigin = 'anonymous';
+        v.preload = 'auto';
+        previewVideoRef.current = v;
+        const hls = new Hls(buildHlsConfig());
+        hls.loadSource(currentMediaUrlRef.current);
+        hls.attachMedia(v);
+        shadowHls = hls;
+      }
+      return previewVideoRef.current;
+    };
+    const grabFrame = (time: number): { dataUrl: string; hasFrame: boolean } => {
+      const v = getShadowVideo();
+      if (!v.videoWidth || !Number.isFinite(time)) return { dataUrl: '', hasFrame: false };
+      if (!previewCanvasRef.current) previewCanvasRef.current = document.createElement('canvas');
+      const canvas = previewCanvasRef.current;
+      canvas.width = 168;
+      canvas.height = 94;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { dataUrl: '', hasFrame: false };
+      try {
+        ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+        return { dataUrl: canvas.toDataURL('image/webp', 0.6), hasFrame: true };
+      } catch {
+        // 画布被污染：只给时间戳
+        return { dataUrl: '', hasFrame: false };
+      }
+    };
+    const onProgressHover = (e: MouseEvent) => {
+      const el = findProgressEl();
+      const duration = art.duration;
+      if (!el || !Number.isFinite(duration) || duration <= 0) return;
+      const rect = el.getBoundingClientRect();
+      const frameRect = containerRef.current?.getBoundingClientRect();
+      // 进度条本体只有几像素高，鼠标稍微偏一点就落空。命中判定放宽到整行，
+      // 只在水平方向做钳制——纵向不判，否则预览卡会时有时无。
+      const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      const time = ratio * duration;
+      // 预览卡挂在 .cinema-frame 上，left 要换算到画面容器坐标系
+      const left = frameRect ? e.clientX - frameRect.left : rect.left + ratio * rect.width;
+      const v = getShadowVideo();
+      pendingPreviewTimeRef.current = time;
+      // 影子 video 还没准备好时不画帧，只显示时间戳；等 loadedmetadata/seeked 补画
+      if (v.readyState >= 1) {
+        try { v.currentTime = time; } catch { /* 忽略 */ }
+      }
+      setPreview({ left, time, ...grabFrame(time) });
+    };
+    const onProgressLeave = () => setPreview(null);
+    const onShadowSeeked = () => {
+      setPreview((prev) => (prev ? { ...prev, ...grabFrame(prev.time) } : prev));
+    };
+    if (bottomEl) {
+      // 用捕获阶段：控制条上的子元素不会吃掉事件，且鼠标在进度条上下几像素内也能命中
+      bottomEl.addEventListener('mousemove', onProgressHover, true);
+      bottomEl.addEventListener('mouseleave', onProgressLeave, true);
+    }
+    const onShadowLoaded = () => {
+      const pending = pendingPreviewTimeRef.current;
+      if (pending !== null) {
+        pendingPreviewTimeRef.current = null;
+        try { previewVideoRef.current!.currentTime = pending; } catch { /* 忽略 */ }
+      }
+    };
+    const shadowVideo = getShadowVideo();
+    shadowVideo.addEventListener('seeked', onShadowSeeked);
+    shadowVideo.addEventListener('loadedmetadata', onShadowLoaded);
 
     // —— 画面外环境辉光：真实取画面主色 ——
     // 每 1.5s 把当前帧画到 12x12 画布上求平均色（加权，暗部权重低，避免黑场把辉光拉没）。
@@ -962,12 +1072,27 @@ export function PlayerShell({
       document.removeEventListener('visibilitychange', saveOnHide);
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
       el?.removeEventListener('touchstart', onTouchStart);
       el?.removeEventListener('touchend', onTouchEnd);
       el?.removeEventListener('touchcancel', onTouchEnd);
       el?.removeEventListener('touchmove', onTouchMove);
       el?.removeEventListener('contextmenu', onContextMenu);
       art.video?.removeEventListener('resize', reportVideoHeight);
+      const sv: HTMLVideoElement | null = previewVideoRef.current;
+      if (sv) {
+        sv.removeEventListener('seeked', onShadowSeeked);
+        sv.removeEventListener('loadedmetadata', onShadowLoaded);
+        sv.pause();
+        sv.removeAttribute('src');
+      }
+      shadowHls?.destroy();
+      shadowHls = null;
+      previewVideoRef.current = null;
+      if (bottomEl) {
+        bottomEl.removeEventListener('mousemove', onProgressHover, true);
+        bottomEl.removeEventListener('mouseleave', onProgressLeave, true);
+      }
       el?.removeEventListener('mousemove', showControlsOnPointerMove);
       el?.removeEventListener('mouseleave', hideControlsOnMouseLeave);
       if (controlHideTimer) clearTimeout(controlHideTimer);
@@ -1055,6 +1180,37 @@ export function PlayerShell({
             backgroundRepeat: 'no-repeat',
           }}
         />
+      )}
+      {/* 缓冲：精密环形指示（真实 waiting/canplay 驱动，不模拟） */}
+      {buffering && !error && (
+        <svg className="cinema-buffer" viewBox="0 0 54 54" aria-hidden="true">
+          <circle className="cinema-buffer-track" cx="27" cy="27" r="24" />
+          <circle className="cinema-buffer-arc" cx="27" cy="27" r="24" strokeDasharray="38 113" />
+        </svg>
+      )}
+      {/* 点击播放/暂停的中央脉冲：状态翻转后 520ms 内融入画面 */}
+      {pulse && !error && (
+        <div key={pulse.id} className="cinema-pulse" aria-hidden="true">
+          {pulse.kind === 'play' ? (
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+          ) : (
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
+          )}
+        </div>
+      )}
+      {/* 进度条悬浮预览卡：真实抓帧；抓不到时只给时间戳 */}
+      {preview && !error && (
+        <div className="cinema-preview" style={{ left: preview.left }} aria-hidden="true">
+          {preview.hasFrame ? (
+            // 运行时 canvas 抓帧（data URL），不是静态资源：next/image 无法优化，
+            // 且它的 loader 会走网络请求，反而把预览延迟放大
+            // eslint-disable-next-line @next/next/no-img-element
+            <img className="cinema-preview-frame" src={preview.dataUrl} alt="" />
+          ) : (
+            <div className="cinema-preview-frame" />
+          )}
+          <div className="cinema-preview-time">{formatTime(preview.time)}</div>
+        </div>
       )}
       {!error && skipPrompt && (
         <button
