@@ -55,6 +55,8 @@ function AnimePlayContent() {
   const [strength, setStrength] = useState<EnhanceStrength>('light');
   const [danmaku, setDanmaku] = useState<DanmakuSettings>(DEFAULT_DANMAKU_SETTINGS);
   const [danmakuStatus, setDanmakuStatus] = useState<string | null>(null);
+  /** 弹幕必须与真实播放时间同步：直接读 <video>，不依赖播放器 5s 节流的进度回调 */
+  const [playback, setPlayback] = useState<{ time: number; playing: boolean }>({ time: 0, playing: false });
   const stageRef = useRef<HTMLDivElement | null>(null);
   const playerApiRef = useRef<PlayerSkipApi | null>(null);
 
@@ -162,6 +164,31 @@ function AnimePlayContent() {
     setVideo(found instanceof HTMLVideoElement ? found : null);
   }, []);
 
+  /**
+   * 弹幕时间轴：以真实 <video> 的 currentTime/paused 为准，500ms 轮询。
+   * 播放器抛出的 onTimeUpdate 是 5s 节流的（为了省存储写入），拿它驱动弹幕会出现
+   * 整段弹幕迟到几秒才倾泻；而弹幕层的跳变保护（>3s 清空）又会把这些迟到弹幕
+   * 判成拖动而丢弃——结果是弹幕几乎不出。所以这里单独读真实播放头。
+   * 暂停时停止轮询，避免白耗一个定时器。
+   */
+  useEffect(() => {
+    if (!danmaku.enabled || !video) {
+      setPlayback((prev) => (prev.playing ? { ...prev, playing: false } : prev));
+      return;
+    }
+    const tick = () => {
+      setPlayback((prev) => {
+        const next = { time: video.currentTime, playing: !video.paused };
+        // 同一秒内不重复 setState，避免每 500ms 触发一次弹幕层重算
+        if (Math.abs(next.time - prev.time) < 0.4 && next.playing === prev.playing) return prev;
+        return next;
+      });
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [danmaku.enabled, video]);
+
   // 遥控器返回键：优先面板/返回列表
   const detailHref = '/anime?source=' + encodeURIComponent(sourceKey) + '&url=' + encodeURIComponent(detailUrl) + '&title=' + encodeURIComponent(titleParam);
 
@@ -201,8 +228,8 @@ function AnimePlayContent() {
               <AnimeDanmakuLayer
                 title={detail?.title ?? titleParam}
                 episode={current?.name ?? String(index + 1)}
-                currentTime={0}
-                playing={false}
+                currentTime={playback.time}
+                playing={playback.playing}
                 settings={danmaku}
                 onSettingsChange={updateDanmaku}
                 onStatus={setDanmakuStatus}

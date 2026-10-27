@@ -149,7 +149,7 @@ function HomeView({ onPick }: { onPick: (keyword: string) => void }) {
   }, []);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {history.length ? (
         <section className="space-y-2">
           <h2 className="text-sm font-medium text-content">继续观看</h2>
@@ -168,21 +168,21 @@ function HomeView({ onPick }: { onPick: (keyword: string) => void }) {
                   '&index=' +
                   entry.episodeIndex
                 }
-                className="flex items-center gap-2 rounded-lg border border-line bg-card p-2 hover:border-accent/60"
+                className="group flex items-center gap-2.5 rounded-xl border border-line bg-card p-2 transition-[border-color,transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:border-accent/60 hover:shadow-[0_6px_20px_-8px_rgba(0,0,0,0.55)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
               >
                 {entry.cover ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={proxyImage(entry.cover)}
                     alt=""
-                    className="h-14 w-10 shrink-0 rounded object-cover"
+                    className="h-14 w-10 shrink-0 rounded object-cover shadow-[0_2px_10px_-2px_rgba(0,0,0,0.6)]"
                     loading="lazy"
                   />
                 ) : (
-                  <div className="h-14 w-10 shrink-0 rounded bg-surface" />
+                  <div className="h-14 w-10 shrink-0 rounded bg-[linear-gradient(160deg,rgb(var(--c-surface)),rgb(var(--c-page)))]" />
                 )}
                 <div className="min-w-0">
-                  <p className="truncate text-xs font-medium text-content">{entry.title}</p>
+                  <p className="truncate text-xs font-medium text-content transition-colors group-hover:text-accent">{entry.title}</p>
                   <p className="truncate text-[11px] text-faint">{entry.episodeName || '第' + (entry.episodeIndex + 1) + '集'}</p>
                 </div>
               </Link>
@@ -196,14 +196,14 @@ function HomeView({ onPick }: { onPick: (keyword: string) => void }) {
           <h2 className="text-sm font-medium text-content">热门推荐</h2>
           <span className="text-xs text-faint">点击直接按标题搜索</span>
         </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {HOT_TITLES.map((title) => (
             <button
               key={title}
               type="button"
               data-tv-focusable
               onClick={() => onPick(title)}
-              className="rounded-lg border border-line bg-card px-3 py-3 text-left text-sm text-content transition-colors hover:border-accent/60 hover:text-accent"
+              className="rounded-xl border border-line bg-[linear-gradient(150deg,rgb(var(--c-card)),rgb(var(--c-surface)))] px-3.5 py-3.5 text-left text-sm text-content transition-[border-color,transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:border-accent/60 hover:text-accent hover:shadow-[0_8px_24px_-10px_rgba(0,0,0,0.6)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
             >
               {title}
             </button>
@@ -255,7 +255,7 @@ function SearchView({ keyword }: { keyword: string }) {
       <p className="text-xs text-faint">
         共 {list.length} 条 · 来源 {list[0]?.sourceName ?? ''}
       </p>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
         {list.map((item) => (
           <Link
             key={item.sourceKey + item.id}
@@ -268,23 +268,23 @@ function SearchView({ keyword }: { keyword: string }) {
               '&title=' +
               encodeURIComponent(item.title)
             }
-            className="group overflow-hidden rounded-lg border border-line bg-card transition-colors hover:border-accent/60"
+            className="group overflow-hidden rounded-xl border border-line bg-card transition-[border-color,transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:border-accent/60 hover:shadow-[0_10px_30px_-12px_rgba(0,0,0,0.65)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
           >
-            <div className="relative aspect-[3/4] w-full overflow-hidden bg-surface">
+            <div className="relative aspect-[3/4] w-full overflow-hidden bg-[linear-gradient(165deg,rgb(var(--c-surface)),rgb(var(--c-page)))]">
               {item.cover ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={proxyImage(item.cover)}
                   alt={item.title}
-                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                  className="h-full w-full object-cover transition-transform duration-[450ms] ease-out group-hover:scale-[1.04]"
                   loading="lazy"
                 />
               ) : (
                 <div className="flex h-full items-center justify-center text-xs text-faint">暂无封面</div>
               )}
             </div>
-            <div className="p-2">
-              <p className="line-clamp-2 text-xs font-medium text-content" title={item.title}>
+            <div className="relative p-2">
+              <p className="line-clamp-2 text-xs font-medium text-content transition-colors group-hover:text-accent" title={item.title}>
                 {item.title}
               </p>
               {item.altTitle ? <p className="mt-0.5 truncate text-[11px] text-faint">{item.altTitle}</p> : null}
@@ -339,9 +339,9 @@ function DetailView({ sourceKey, detailUrl, titleParam }: { sourceKey: string; d
   if (!detail) return <EmptyState title="没有数据" description="请返回重新搜索。" />;
 
   return (
-    <div className="space-y-4">
-      <div className="flex gap-4">
-        <div className="h-40 w-28 shrink-0 overflow-hidden rounded-lg bg-surface sm:h-52 sm:w-36">
+    <div className="space-y-5">
+      <div className="flex gap-4 sm:gap-5">
+        <div className="relative h-40 w-28 shrink-0 overflow-hidden rounded-xl bg-[linear-gradient(165deg,rgb(var(--c-surface)),rgb(var(--c-page)))] shadow-[0_18px_40px_-18px_rgba(0,0,0,0.85)] ring-1 ring-white/5 sm:h-52 sm:w-36">
           {detail.cover ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={proxyImage(detail.cover)} alt={detail.title} className="h-full w-full object-cover" />
@@ -350,7 +350,7 @@ function DetailView({ sourceKey, detailUrl, titleParam }: { sourceKey: string; d
           )}
         </div>
         <div className="min-w-0 flex-1 space-y-1.5">
-          <h2 className="text-base font-bold text-content sm:text-lg">{detail.title || titleParam}</h2>
+          <h2 className="text-xl font-bold leading-snug tracking-tight text-content sm:text-2xl">{detail.title || titleParam}</h2>
           <p className="text-xs text-faint">
             来源 {detail.sourceName}
             {detail.altTitle ? ' · ' + detail.altTitle : ''}
@@ -360,7 +360,7 @@ function DetailView({ sourceKey, detailUrl, titleParam }: { sourceKey: string; d
             <Link
               href={playHref(0)}
               data-tv-focusable
-              className="inline-flex items-center gap-1 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-hover"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-on-accent shadow-[0_8px_22px_-10px_rgb(var(--c-accent)/0.9)] transition-[transform,box-shadow,background-color] duration-200 hover:-translate-y-0.5 hover:bg-accent-hover hover:shadow-[0_12px_28px_-10px_rgb(var(--c-accent))] active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
             >
               <Icon name="bolt" className="h-4 w-4" />
               从第 1 集开始播放
@@ -384,8 +384,8 @@ function DetailView({ sourceKey, detailUrl, titleParam }: { sourceKey: string; d
               data-tv-focusable
               onClick={() => setRoadIndex(i)}
               className={cn(
-                'rounded border px-2 py-1 text-xs',
-                i === roadIndex ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-card text-muted',
+                'rounded-lg border px-2.5 py-1 text-xs transition-colors',
+                i === roadIndex ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-card text-muted hover:border-accent/50 hover:text-content',
               )}
             >
               {'线路 ' + (i + 1) + (road.name ? '·' + road.name : '')}
@@ -404,7 +404,7 @@ function DetailView({ sourceKey, detailUrl, titleParam }: { sourceKey: string; d
                 href={playHref(i)}
                 data-tv-focusable
                 title={episode.name}
-                className="truncate rounded-lg border border-line bg-card px-2 py-2 text-center text-xs text-muted hover:border-accent/60 hover:text-content"
+                className="truncate rounded-lg border border-line bg-card px-2 py-2 text-center text-xs text-muted transition-[border-color,color,transform] duration-200 hover:-translate-y-0.5 hover:border-accent/60 hover:text-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
               >
                 {episode.name || '第' + (i + 1) + '集'}
               </Link>
