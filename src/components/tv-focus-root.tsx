@@ -12,6 +12,12 @@ import {
   type TvRuntimeHandle,
 } from '@/lib/tv-focus';
 
+/** 是否跑在原生壳（Android TV / Android / Windows）里：壳会自己在原生层处理菜单键 */
+function isShellActive(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (window as Window & { __SHELL_IN_WEBVIEW__?: boolean }).__SHELL_IN_WEBVIEW__ === true;
+}
+
 /**
  * TV 焦点层挂载点：挂在根布局里，**只在 TV 环境**激活（壳 __SHELL_PLATFORM__==='androidtv'、
  * 电视 UA、或手动 ?tv=1 调试）。
@@ -37,7 +43,9 @@ export function TvFocusRoot() {
     runtimeRef.current = runtime;
     // 返回键：壳的 tv-back 先落到全站共享返回栈（弹层/抽屉/播放页各自注册），
     // 全都没消费时才交给壳（壳在 300ms 后执行页面后退/退出应用）
-    const unbind = bindShellTvBack(getBackRouter(), () => {});
+    const unbind = bindShellTvBack(getBackRouter(), () => {
+      // 返回栈和后退历史都没了：由壳在 300ms 后退出到电视桌面（这里不做额外动作）
+    });
     return () => {
       unbind();
       runtime.dispose();
@@ -45,12 +53,26 @@ export function TvFocusRoot() {
     };
   }, []);
 
-  // 路由切换：等新页面渲染完再聚焦首个可点元素（否则焦点留在已卸载的节点上）
+  // 路由切换：等新页面渲染完再聚焦首个可点元素（否则焦点留在已卸载的节点上）。
+  // 注意 pathname 不变、只有查询参数变化时（/anime -> /anime?source=…&url=… 这类 SPA 视图切换）
+  // 焦点会停在已经失去意义的旧节点上，所以这里再监听一次 location.search。
+  const [search, setSearch] = useState('');
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sync = () => setSearch(window.location.search);
+    sync();
+    window.addEventListener('popstate', sync);
+    const timer = setInterval(sync, 400);
+    return () => {
+      window.removeEventListener('popstate', sync);
+      clearInterval(timer);
+    };
+  }, []);
   useEffect(() => {
     if (!active) return;
     const timer = setTimeout(() => runtimeRef.current?.refocus(), 350);
     return () => clearTimeout(timer);
-  }, [pathname, active]);
+  }, [pathname, search, active]);
 
   // 菜单键 / 长按菜单：打开壳设置
   useEffect(() => {
@@ -62,9 +84,12 @@ export function TvFocusRoot() {
     };
     document.addEventListener('tv-menu', openSettings);
     const onKey = (e: KeyboardEvent) => {
-      // 兼容壳菜单键与部分遥控器的 media 键
+      // 兼容壳菜单键与部分遥控器的 media 键。
+      // TV 壳自身在 onKeyDown 里对 KEYCODE_MENU 已经直接弹出原生设置，
+      // 这里再弹一次会出现「一次按键两个对话框」，所以壳内只处理非菜单来源的事件。
       if (e.key === 'ContextMenu' || e.key === 'Menu') {
         e.preventDefault();
+        if (isShellActive()) return;
         openSettings();
       }
     };

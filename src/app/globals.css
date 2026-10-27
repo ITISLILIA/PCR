@@ -233,3 +233,24 @@ body {
   --c-line: 42 46 78;
 }
 
+
+/* 番剧弹幕横向滚动（anime-engineer 报缺，Lead 代补；globals.css 归 core-architect scope） */
+@keyframes anime-danmaku-scroll {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(calc(-100% - var(--danmaku-width, 0px)));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes anime-danmaku-scroll {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(calc(-100% - var(--danmaku-width, 0px)));
+    }
+  }
+}

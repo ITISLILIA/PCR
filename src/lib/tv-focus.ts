@@ -911,17 +911,28 @@ export type TvBackRouter = ReturnType<typeof createBackRouter>;
  */
 export function bindShellTvBack(
   router: TvBackRouter,
-  onUnconsumed?: () => void
+  onUnconsumed?: () => void,
+  opts: { win?: Window; onExitRequest?: () => void } = {}
 ): () => void {
+  const win = opts.win ?? (typeof window !== 'undefined' ? window : null);
   let dispose: (() => void) | null = null;
   let cancelled = false;
   void import('./shell-bridge')
     .then((bridge) => {
       if (cancelled) return;
-      dispose = bridge.onTvBack(() => {
-        const consumed = router.run();
-        if (!consumed) onUnconsumed?.();
-        return consumed;
+      dispose = bridge.onTvBack((msg?: { id?: string }) => {
+        // 第一层：页面/弹层注册的返回栈（优先级高者先消费）
+        if (router.run()) return true;
+        // 第二层：本页还有浏览器后退历史 → 后退一页。这一层成功也算「已消费」，
+        // 必须显式 ack 给壳：否则 300ms 后壳会再执行一次 goBack/退出，变成「一按退两级」。
+        if (goBackIfPossible(win)) {
+          confirmTvBackConsumed(win, msg);
+          return true;
+        }
+        // 第三层：既没有返回栈也没有历史 → 交回壳（壳退出到电视桌面）
+        onUnconsumed?.();
+        opts.onExitRequest?.();
+        return false;
       });
     })
     .catch(() => {
@@ -931,6 +942,31 @@ export function bindShellTvBack(
     cancelled = true;
     dispose?.();
   };
+}
+
+/** 本页是否还有浏览器后退历史（壳首启直接落地某个路由时 history 可能只有 1 条） */
+function goBackIfPossible(win: Window | null): boolean {
+  if (!win) return false;
+  try {
+    if ((win as Window & { __TV_PAGE_STACK__?: number }).__TV_PAGE_STACK__ === 0) return false;
+    if (win.history.length <= 1) return false;
+    win.history.back();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 主动回 tv-back-ack（壳侧 300ms 内收到同 id 就不再执行默认返回） */
+function confirmTvBackConsumed(win: Window | null, msg: { id?: string } | undefined): void {
+  const w = win as (Window & { __SHELL_EMIT__?: (m: unknown) => void }) | null;
+  if (!w || typeof w.__SHELL_EMIT__ !== 'function') return;
+  try {
+    const id = msg?.id;
+    w.__SHELL_EMIT__({ type: 'tv-back-ack', id, payload: { id } });
+  } catch {
+    // 忽略：壳侧还有 300ms 兜底
+  }
 }
 
 /** 请求壳显示原生提示（电视上 Toast 在 WebView 之上，全屏播放也看得见） */
