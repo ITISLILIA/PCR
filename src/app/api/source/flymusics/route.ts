@@ -3,6 +3,7 @@ import { guardRequest } from '@/lib/api-guard';
 import { getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import { fetchFlyDetail, type FlySource } from '@/lib/source/flymusics';
+import { resolveOfficialPageToM3u8 } from '@/lib/source/jxvip6';
 import type { VideoDetail } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -58,10 +59,23 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: '未找到播放资源' }, { status: 404 });
     }
 
-    // main 源播放地址是官方平台播放页，非 m3u8，需解析层才能播
+    // main 源播放地址是官方平台播放页（v.qq.com 等 HTML），逐条走 jxvip6 解析成可播 m3u8；
+    // 解析不出的（优酷/芒果/B站/爱奇艺当前 404）保留原地址并标注 parseRequired。
     const result: VideoDetail & { parseRequired?: boolean } = detail;
     if (source === 'main') {
-      result.parseRequired = true;
+      const resolved: string[] = [];
+      let anyResolved = false;
+      for (const pageUrl of detail.episodes) {
+        const r = await resolveOfficialPageToM3u8(pageUrl);
+        if (r) {
+          resolved.push(r.m3u8Url);
+          anyResolved = true;
+        } else {
+          resolved.push(pageUrl);
+        }
+      }
+      result.episodes = resolved;
+      result.parseRequired = !anyResolved;
     }
 
     setCache(cacheKey, result, DETAIL_CACHE_TTL);
