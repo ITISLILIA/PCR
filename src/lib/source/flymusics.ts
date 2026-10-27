@@ -9,11 +9,16 @@
  *   backup 源是标准 m3u8 直链，可直接播。
  */
 import { fetchUpstream } from '@/lib/fetch-utils';
-import { extractEpisodesFromPlayUrl } from '@/lib/cms-parser';
 import type { VideoDetail } from '@/lib/types';
 import { decryptApiPayload, encryptApiPayload } from './flymusics-crypto';
+import { extractEpisodesWithPlatform, type EpisodeWithPlatform } from './flymusics-episodes';
 
 export type FlySource = 'main' | 'backup';
+
+export interface FlyDetailResult extends VideoDetail {
+  /** 每集带平台标签（main 源用于选 jxvip6 解析引擎） */
+  episodePlatforms: EpisodeWithPlatform[];
+}
 
 /** 加密 MacCMS 上游端点（固定地址，非用户可控，服务端仍按 SSRF 流程过校验） */
 const FLY_ENDPOINT = 'https://videoapi.flymusics.cn/encode';
@@ -58,7 +63,7 @@ function str(v: unknown): string | undefined {
 export async function fetchFlyDetail(
   source: FlySource,
   ids: string
-): Promise<VideoDetail | null> {
+): Promise<FlyDetailResult | null> {
   const body = encryptApiPayload({ action: 'detail', source, ids });
   const res = await fetchUpstream(FLY_ENDPOINT, {
     method: 'POST',
@@ -79,9 +84,14 @@ export async function fetchFlyDetail(
   const list = (payload as { list?: unknown })?.list;
   if (!Array.isArray(list) || list.length === 0) return null;
   const vod = list[0] as MacCmsVod;
-  const episodes = extractEpisodesFromPlayUrl(str(vod.vod_play_url) ?? '');
+  const episodePlatforms = extractEpisodesWithPlatform(
+    str(vod.vod_play_from),
+    str(vod.vod_play_url) ?? ''
+  );
+  const episodes = episodePlatforms.map((e) => e.url);
   return {
     episodes,
+    episodePlatforms,
     videoInfo: {
       title: str(vod.vod_name),
       cover: str(vod.vod_pic),

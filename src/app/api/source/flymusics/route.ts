@@ -59,19 +59,19 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: '未找到播放资源' }, { status: 404 });
     }
 
-    // main 源播放地址是官方平台播放页（v.qq.com 等 HTML），逐条走 jxvip6 解析成可播 m3u8；
-    // 解析不出的（优酷/芒果/B站/爱奇艺当前 404）保留原地址并标注 parseRequired。
+    // main 源播放地址是官方平台播放页（v.qq.com 等 HTML），逐条按其平台引擎（见 jxvip6）解析成可播 m3u8；
+    // 解析不出的平台（引擎不可达/未覆盖）保留原地址并标注 parseRequired。
     const result: VideoDetail & { parseRequired?: boolean } = detail;
     if (source === 'main') {
       const resolved: string[] = [];
       let anyResolved = false;
-      for (const pageUrl of detail.episodes) {
-        const r = await resolveOfficialPageToM3u8(pageUrl);
+      for (const ep of detail.episodePlatforms) {
+        const r = await resolveOfficialPageToM3u8(ep.url, ep.platform);
         if (r) {
           resolved.push(r.m3u8Url);
           anyResolved = true;
         } else {
-          resolved.push(pageUrl);
+          resolved.push(ep.url);
         }
       }
       result.episodes = resolved;
