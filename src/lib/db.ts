@@ -1,5 +1,5 @@
 import Dexie, { type EntityTable } from 'dexie';
-import type { SourceConfig } from './types';
+import type { MusicTrack, SourceConfig } from './types';
 // 仅类型引入：store.ts 运行时会引用本模块，反向只取类型不会形成运行时循环
 import type { LiveProbeEntry } from './store';
 import { PERSIST_KEY, flushPendingPersist } from './persist-storage';
@@ -77,6 +77,10 @@ export const db = new Dexie('libretv') as Dexie & {
   liveProbe: EntityTable<LiveProbeEntry & { url: string }, 'url'>;
   segmentMeta: EntityTable<SegmentMetaEntry, 'key'>;
   downloads: EntityTable<DownloadTaskEntry, 'id'>;
+  musicHistory: EntityTable<MusicHistoryEntry, 'id'>;
+  musicPlaylist: EntityTable<MusicPlaylistEntry, 'id'>;
+  musicFavorites: EntityTable<MusicFavoriteEntry, 'id'>;
+  animeHistory: EntityTable<AnimeHistoryEntry, 'id'>;
 };
 
 db.version(1).stores({
@@ -94,6 +98,15 @@ db.version(2).stores({
 db.version(3).stores({
   segmentMeta: 'key, episodeKey, lastAccess',
   downloads: 'id, createdAt',
+});
+
+// v4：听歌模块（历史 / 自建歌单 / 收藏）与番剧观看历史。
+// 注意：v4 只【新增】四张表，其余表结构沿用 v1~v3，升级时 Dexie 不动既有数据。
+db.version(4).stores({
+  musicHistory: 'id, timestamp',
+  musicPlaylist: 'id, createdAt',
+  musicFavorites: 'id, timestamp',
+  animeHistory: 'id, timestamp',
 });
 
 export const MAX_HISTORY = 100;
@@ -204,6 +217,262 @@ export async function saveLiveProbeResults(entries: Record<string, LiveProbeEntr
 
 export async function clearLiveProbeResultsDb(): Promise<void> {
   await db.liveProbe.clear();
+}
+
+// —— v4：听歌（历史/歌单/收藏）与番剧观看历史 ——
+// 只增表不改既有表结构：Dexie 会自动继承低版本定义，老用户升级不丢数据。
+
+/** 听歌历史（主键 id = `${sourceKey}:${trackId}`） */
+export interface MusicHistoryEntry {
+  id: string;
+  sourceKey: string;
+  trackId: string;
+  /** 原生平台标识（netease/tencent/...），收藏与直链回退时用 */
+  source: string;
+  name: string;
+  artist: string[];
+  album?: string;
+  picId?: string;
+  /** 时长（秒） */
+  duration: number;
+  /** 已播放秒数 */
+  position: number;
+  /** 最后播放时间（epoch ms） */
+  timestamp: number;
+}
+
+/** 用户自建歌单（曲目内联存储：歌单规模小，省一次 join 与额外的曲目表） */
+export interface MusicPlaylistEntry {
+  id: string;
+  name: string;
+  description?: string;
+  cover?: string;
+  tracks: MusicTrack[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 我喜欢的音乐（主键 id = `${sourceKey}:${trackId}`） */
+export interface MusicFavoriteEntry {
+  id: string;
+  sourceKey: string;
+  trackId: string;
+  source: string;
+  name: string;
+  artist: string[];
+  album?: string;
+  picId?: string;
+  duration: number;
+  timestamp: number;
+}
+
+/** 番剧观看历史（主键 id = `${sourceKey}_${animeId}`） */
+export interface AnimeHistoryEntry {
+  id: string;
+  sourceKey: string;
+  sourceName: string;
+  animeId: string;
+  title: string;
+  cover?: string;
+  detailUrl?: string;
+  episodeIndex: number;
+  episodeName?: string;
+  roadIndex?: number;
+  /** 秒 */
+  position: number;
+  duration: number;
+  totalEpisodes: number;
+  timestamp: number;
+}
+
+export const MAX_MUSIC_HISTORY = 200;
+export const MAX_MUSIC_FAVORITES = 2000;
+export const MAX_ANIME_HISTORY = 200;
+
+export function musicTrackKeyOf(sourceKey: string, trackId: string): string {
+  return `${sourceKey}:${trackId}`;
+}
+
+function musicEntryFromTrack(track: MusicTrack): Omit<MusicFavoriteEntry, 'timestamp'> {
+  return {
+    id: musicTrackKeyOf(track.sourceKey, track.id),
+    sourceKey: track.sourceKey,
+    trackId: track.id,
+    source: track.source,
+    name: track.name,
+    artist: Array.isArray(track.artist) ? track.artist : [],
+    album: track.album,
+    picId: track.picId,
+    duration: track.duration || 0,
+  };
+}
+
+/** 听歌历史：同一首歌反复播放只刷新一条（上限 MAX_MUSIC_HISTORY，超出淘汰最旧） */
+export async function upsertMusicHistory(input: Omit<MusicHistoryEntry, 'id' | 'timestamp'>): Promise<void> {
+  const id = musicTrackKeyOf(input.sourceKey, input.trackId);
+  const existing = await db.musicHistory.get(id);
+  await db.musicHistory.put({
+    ...existing,
+    ...input,
+    id,
+    artist: Array.isArray(input.artist) ? input.artist : [],
+    // 上次播放进度在本次带不过来时保留（切歌瞬间常传 0）
+    position: input.position > 0 ? input.position : existing?.position ?? 0,
+    timestamp: Date.now(),
+  });
+  const count = await db.musicHistory.count();
+  if (count > MAX_MUSIC_HISTORY) {
+    const oldest = await db.musicHistory.orderBy('timestamp').limit(count - MAX_MUSIC_HISTORY).toArray();
+    await db.musicHistory.bulkDelete(oldest.map((o) => o.id));
+  }
+}
+
+export async function listMusicHistory(limit = MAX_MUSIC_HISTORY): Promise<MusicHistoryEntry[]> {
+  return db.musicHistory.orderBy('timestamp').reverse().limit(limit).toArray();
+}
+
+export async function removeMusicHistory(sourceKey: string, trackId: string): Promise<void> {
+  await db.musicHistory.delete(musicTrackKeyOf(sourceKey, trackId));
+}
+
+export async function clearMusicHistory(): Promise<void> {
+  await db.musicHistory.clear();
+}
+
+/** 收藏（重复收藏只刷新时间，不重复插入） */
+export async function addMusicFavorite(track: MusicTrack): Promise<void> {
+  await db.musicFavorites.put({ ...musicEntryFromTrack(track), timestamp: Date.now() });
+  const count = await db.musicFavorites.count();
+  if (count > MAX_MUSIC_FAVORITES) {
+    const oldest = await db.musicFavorites.orderBy('timestamp').limit(count - MAX_MUSIC_FAVORITES).toArray();
+    await db.musicFavorites.bulkDelete(oldest.map((o) => o.id));
+  }
+}
+
+export async function removeMusicFavorite(sourceKey: string, trackId: string): Promise<void> {
+  await db.musicFavorites.delete(musicTrackKeyOf(sourceKey, trackId));
+}
+
+/** 切换收藏，返回切换后的状态（true = 已收藏） */
+export async function toggleMusicFavorite(track: MusicTrack): Promise<boolean> {
+  const liked = await isMusicFavorite(track.sourceKey, track.id);
+  if (liked) {
+    await removeMusicFavorite(track.sourceKey, track.id);
+    return false;
+  }
+  await addMusicFavorite(track);
+  return true;
+}
+
+export async function listMusicFavorites(limit = MAX_MUSIC_FAVORITES): Promise<MusicFavoriteEntry[]> {
+  return db.musicFavorites.orderBy('timestamp').reverse().limit(limit).toArray();
+}
+
+export async function isMusicFavorite(sourceKey: string, trackId: string): Promise<boolean> {
+  return (await db.musicFavorites.get(musicTrackKeyOf(sourceKey, trackId))) !== undefined;
+}
+
+export async function clearMusicFavorites(): Promise<void> {
+  await db.musicFavorites.clear();
+}
+
+/** 生成用户自建歌单 id（避免与音源自带歌单 id 冲突） */
+function newLocalPlaylistId(): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  return `local_${rand}`;
+}
+
+export async function createMusicPlaylist(
+  name: string,
+  opts: { description?: string; cover?: string; tracks?: MusicTrack[] } = {}
+): Promise<MusicPlaylistEntry> {
+  const now = Date.now();
+  const entry: MusicPlaylistEntry = {
+    id: newLocalPlaylistId(),
+    name: name.trim().slice(0, 60) || '新建歌单',
+    description: opts.description,
+    cover: opts.cover,
+    tracks: opts.tracks ? [...opts.tracks] : [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.musicPlaylist.put(entry);
+  return entry;
+}
+
+export async function updateMusicPlaylist(
+  id: string,
+  patch: Partial<Pick<MusicPlaylistEntry, 'name' | 'description' | 'cover'>>
+): Promise<void> {
+  const existing = await db.musicPlaylist.get(id);
+  if (!existing) return;
+  await db.musicPlaylist.put({
+    ...existing,
+    ...patch,
+    name: patch.name !== undefined ? patch.name.trim().slice(0, 60) || existing.name : existing.name,
+    updatedAt: Date.now(),
+  });
+}
+
+export async function deleteMusicPlaylist(id: string): Promise<void> {
+  await db.musicPlaylist.delete(id);
+}
+
+export async function listMusicPlaylists(): Promise<MusicPlaylistEntry[]> {
+  return db.musicPlaylist.orderBy('createdAt').reverse().toArray();
+}
+
+/** 加入歌单；曲目已存在返回 false（调用方据此提示「已在歌单中」） */
+export async function addTrackToMusicPlaylist(playlistId: string, track: MusicTrack): Promise<boolean> {
+  const existing = await db.musicPlaylist.get(playlistId);
+  if (!existing) return false;
+  if (existing.tracks.some((t) => t.id === track.id && t.sourceKey === track.sourceKey)) return false;
+  await db.musicPlaylist.put({ ...existing, tracks: [...existing.tracks, track], updatedAt: Date.now() });
+  return true;
+}
+
+export async function removeTrackFromMusicPlaylist(playlistId: string, trackId: string): Promise<void> {
+  const existing = await db.musicPlaylist.get(playlistId);
+  if (!existing) return;
+  await db.musicPlaylist.put({
+    ...existing,
+    tracks: existing.tracks.filter((t) => t.id !== trackId),
+    updatedAt: Date.now(),
+  });
+}
+
+/** 番剧观看历史：同一部番只保留一条（记最近看的集与进度） */
+export async function upsertAnimeHistory(input: Omit<AnimeHistoryEntry, 'id' | 'timestamp'>): Promise<void> {
+  const id = `${input.sourceKey}_${input.animeId}`;
+  const existing = await db.animeHistory.get(id);
+  await db.animeHistory.put({
+    ...existing,
+    ...input,
+    id,
+    position: input.position > 0 ? input.position : existing?.position ?? 0,
+    duration: input.duration || existing?.duration || 0,
+    timestamp: Date.now(),
+  });
+  const count = await db.animeHistory.count();
+  if (count > MAX_ANIME_HISTORY) {
+    const oldest = await db.animeHistory.orderBy('timestamp').limit(count - MAX_ANIME_HISTORY).toArray();
+    await db.animeHistory.bulkDelete(oldest.map((o) => o.id));
+  }
+}
+
+export async function listAnimeHistory(limit = MAX_ANIME_HISTORY): Promise<AnimeHistoryEntry[]> {
+  return db.animeHistory.orderBy('timestamp').reverse().limit(limit).toArray();
+}
+
+export async function removeAnimeHistory(sourceKey: string, animeId: string): Promise<void> {
+  await db.animeHistory.delete(`${sourceKey}_${animeId}`);
+}
+
+export async function clearAnimeHistory(): Promise<void> {
+  await db.animeHistory.clear();
 }
 
 // —— 配置导入导出（兼容旧版 LibreTV-Settings JSON 结构的导出格式） ——

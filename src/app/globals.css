@@ -188,3 +188,48 @@ body {
     min-width: 40px !important;
   }
 }
+
+/*
+ * 视觉皮肤（skin）：与亮暗主题正交，由 src/lib/theme-skin.ts 写到 <html data-skin>。
+ * default 不写属性 = 上面 :root / .dark 的原始赛博配色。
+ * 只覆盖少量色相变量（主色、页面底色微调），语义状态色不动，
+ * 保证 /anime、/music 有各自气质的同时不破坏既有对比度约定。
+ */
+:root[data-skin='anime'] {
+  --c-accent: 236 72 153;          /* pink-500 */
+  --c-accent-hover: 219 39 119;    /* pink-600 */
+  --c-page: 250 245 249;           /* 极浅樱花底 */
+}
+
+.dark[data-skin='anime'] {
+  --c-accent: 244 114 182;         /* pink-400 */
+  --c-accent-hover: 249 168 212;   /* pink-300 */
+  --c-on-accent: 30 8 20;
+  --c-page: 20 12 20;              /* 深樱黑 */
+  --c-surface: 30 20 30;
+  --c-surface-raised: 30 20 30;
+  --c-card: 23 15 24;
+  --c-chip: 36 24 37;
+  --c-hover: 51 35 52;
+  --c-line: 62 42 63;
+}
+
+:root[data-skin='music'] {
+  --c-accent: 99 102 241;          /* indigo-500 */
+  --c-accent-hover: 79 70 229;     /* indigo-600 */
+  --c-page: 245 246 252;
+}
+
+.dark[data-skin='music'] {
+  --c-accent: 129 140 248;         /* indigo-400 */
+  --c-accent-hover: 165 180 252;   /* indigo-300 */
+  --c-on-accent: 12 12 30;
+  --c-page: 12 13 24;              /* 夜间听歌深靛 */
+  --c-surface: 20 22 38;
+  --c-surface-raised: 20 22 38;
+  --c-card: 15 17 31;
+  --c-chip: 25 28 48;
+  --c-hover: 34 38 64;
+  --c-line: 42 46 78;
+}
+

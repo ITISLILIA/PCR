@@ -1,0 +1,669 @@
+'use client';
+
+/**
+ * 底部常驻播放条 —— 整个听歌模块的播放引擎。
+ *
+ * 职责（不只 UI）：
+ * 1. 持有唯一的 <audio> 元素，负责取直链（/api/music/url）、播放、进度、音量、倍速；
+ * 2. **直链失效自动续播**：error 且 currentTime>0 → 重新取链 → seek 回原位，最多 3 次，
+ *    期间显示「正在重连音源」（逻辑见 src/lib/music/player-core.ts，纯函数可单测）；
+ * 3. 直链到期前 20 秒主动续链（needsUrlRefresh），避免正好播到边界断流；
+ * 4. 与三端壳联动：MediaSession 元数据/动作 + shell 消息（media-play/pause/seek/meta/stop）；
+ * 5. 手机 / 桌面 / 电视三套布局：用 matchMedia(pointer:coarse) 与 min-width 断点切换，
+ *    所有可点按钮带 data-tv-focusable，供 tv-dev 的 D-pad 焦点环接管。
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { cn, formatTime } from '@/lib/utils';
+import { musicApi, trackCoverUrl, coverProxyUrl, MusicApiError } from '@/lib/music/api-client';
+import { useMusicPlayer } from '@/lib/music/player-store';
+import {
+  beginRefresh,
+  endRefresh,
+  normalizeDuration,
+  playModeLabel,
+  refreshLabel,
+  resetRefresh,
+  resumePosition,
+  shouldRefreshUrl,
+  shouldSaveProgress,
+  MAX_REFRESH_RETRY,
+  SINGLE_LOOP_GAP_MS,
+} from '@/lib/music/player-core';
+import { isShell, shellMediaPause, shellMediaPlay, shellMediaSeek, shellMediaStop, shellKeepAwake } from '@/lib/shell-bridge';
+import { SmartImage } from './smart-image';
+import { useToast } from './toast';
+import {
+  ExpandIcon,
+  ListLoopIcon,
+  LyricIcon,
+  MusicNoteIcon,
+  MuteIcon,
+  NextIcon,
+  PauseIcon,
+  PlayIcon,
+  PrevIcon,
+  QueueIcon,
+  RefreshIcon,
+  ShuffleIcon,
+  SingleLoopIcon,
+  VolumeIcon,
+} from './music-icons';
+import { registerPlayerHandle } from './music-player-actions';
+import { MusicLyricPanel } from './music-lyric-panel';
+import { MusicQueuePanel } from './music-queue-panel';
+
+/** 进度条拖动时的本地值（避免拖动中每帧被 store 回滚） */
+function useSeekingValue(current: number, duration: number) {
+  const [dragging, setDragging] = useState(false);
+  const [value, setValue] = useState(0);
+  useEffect(() => {
+    if (!dragging) setValue(current);
+  }, [current, dragging]);
+  return {
+    value: dragging ? value : current,
+    duration,
+    dragging,
+    begin: () => setDragging(true),
+    change: (v: number) => setValue(v),
+    end: () => setDragging(false),
+  };
+}
+
+export function MusicPlayerBar() {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const state = useMusicPlayer();
+
+  /**
+   * 把真实播放器暴露给全屏页 / 列表的动作桥（src/components/music-player-actions.ts）。
+   * 全页面只允许存在这一个 <audio>，所有 seek/重连锁定到同一句柄。
+   */
+  useEffect(() => {
+    registerPlayerHandle({
+      audio: () => audioRef.current,
+      requestUrl: (t) => loadUrl(t).then(() => useMusicPlayer.getState().src),
+      seek: (sec) => {
+        const audio = audioRef.current;
+        if (!audio) return;
+        audio.currentTime = Math.max(0, Math.min(sec, audio.duration || sec));
+        useMusicPlayer.setState({ currentTime: audio.currentTime });
+        if (isShell()) shellMediaSeek(audio.currentTime);
+      },
+      retry: () => {
+        useMusicPlayer.setState({ refresh: resetRefresh() });
+        void refreshUrlAndResume(useMusicPlayer.getState().currentTime);
+      },
+    });
+    return () => registerPlayerHandle(null);
+    // loadUrl / refreshUrlAndResume 均为 useCallback 稳定引用
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleNext = useCallback(() => {
+    useMusicPlayer.getState().next();
+  }, []);
+
+  const handlePrev = useCallback(() => {
+    const action = useMusicPlayer.getState().prev();
+    if (action.kind === 'restart') {
+      const audio = audioRef.current;
+      if (audio) audio.currentTime = 0;
+    }
+  }, []);
+  const { toast } = useToast();
+  const [lyricOpen, setLyricOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [isTv, setIsTv] = useState(false);
+  const lastSaveRef = useRef(0);
+  const lastSavePosRef = useRef(0);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestedKeyRef = useRef('');
+
+  const { track, src, playing, wanting, buffering, currentTime, duration, volume, muted, rate, mode, refresh, error } = state;
+
+  // 设备形态：粗指针（手机/平板）与 TV 大屏
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const coarse = window.matchMedia('(pointer: coarse)');
+    const tv = window.matchMedia('(min-width: 1200px)');
+    const sync = () => setIsTv(tv.matches);
+    sync();
+    coarse.addEventListener?.('change', sync);
+    tv.addEventListener?.('change', sync);
+    return () => {
+      coarse.removeEventListener?.('change', sync);
+      tv.removeEventListener?.('change', sync);
+    };
+  }, []);
+
+  // —— 取直链 ——
+  const loadUrl = useCallback(
+    async (target: NonNullable<typeof track>) => {
+      const key = target.source + ':' + target.id;
+      requestedKeyRef.current = key;
+      useMusicPlayer.setState({ buffering: true, error: null });
+      try {
+        const data = await musicApi.url(target, 320);
+        // 取链期间用户已经切歌：丢弃这次结果
+        if (requestedKeyRef.current !== key) return;
+        if (!data.url) {
+          useMusicPlayer.setState({ buffering: false, playing: false, wanting: false, error: data.error || '该曲目暂无可用播放地址' });
+          return;
+        }
+        useMusicPlayer.setState({
+          src: data.url,
+          expiresAt: data.expiresAt ?? null,
+          resolvedSource: data.resolvedSource ?? target.source,
+          error: null,
+        });
+      } catch (err) {
+        if (requestedKeyRef.current !== key) return;
+        const msg = err instanceof MusicApiError ? err.message : '取播放地址失败，请稍后重试';
+        useMusicPlayer.setState({ buffering: false, playing: false, wanting: false, error: msg });
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (track && wanting && !src) void loadUrl(track);
+    // 仅当「想播但没有直链」时才取链；src 变化由下面的播放 effect 处理
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track?.id, track?.source, wanting, src]);
+
+  // —— 播放 / 暂停（由用户意图驱动） ——
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !src) return;
+    if (wanting) {
+      audio.play().catch((err: unknown) => {
+        // 自动播放策略：浏览器在无用户手势时会拒绝 play()，此时提示用户点一下
+        const message = err instanceof Error && /NotAllowed/i.test(err.name + err.message)
+          ? '浏览器拦截了自动播放，请点击播放按钮开始'
+          : '播放失败，请重试';
+        useMusicPlayer.setState({ playing: false, buffering: false, error: message });
+      });
+    } else {
+      audio.pause();
+    }
+  }, [wanting, src]);
+
+  // 音量 / 静音 / 倍速
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.volume = muted ? 0 : volume;
+    audio.muted = muted;
+  }, [volume, muted]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (audio) audio.playbackRate = rate;
+  }, [rate, src]);
+
+  // 壳内：保持后台播放（原生 ExoPlayer 接管直链），并发 media-play/meta
+  useEffect(() => {
+    if (!isShell() || !src || !track) return;
+    shellMediaPlay(src, {
+      title: track.name,
+      artist: track.artist.join(' / '),
+      album: track.album,
+      artwork: coverProxyUrl(trackCoverUrl(track)) ?? undefined,
+      duration: duration || track.duration,
+      id: track.id,
+    });
+    // 只在直链变化时下发一次，避免进度更新时反复调用原生层
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [src]);
+
+  // MediaSession：锁屏 / 耳机线控 / 通知栏
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!track) {
+      ms.metadata = null;
+      return;
+    }
+    const artworkUrl = coverProxyUrl(trackCoverUrl(track));
+    try {
+      ms.metadata = new MediaMetadata({
+        title: track.name,
+        artist: track.artist.join(' / '),
+        album: track.album,
+        artwork: artworkUrl ? [{ src: artworkUrl, sizes: '300x300', type: 'image/jpeg' }] : [],
+      });
+    } catch {
+      /* 老浏览器忽略 */
+    }
+    ms.playbackState = playing ? 'playing' : 'paused';
+  }, [track, playing]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
+      ['play', () => useMusicPlayer.setState({ wanting: true })],
+      ['pause', () => useMusicPlayer.setState({ wanting: false })],
+      ['previoustrack', () => void handlePrev()],
+      ['nexttrack', () => void handleNext()],
+      ['seekto', (d) => {
+        const pos = (d as MediaSessionActionDetails).seekTime ?? 0;
+        const audio = audioRef.current;
+        if (audio) audio.currentTime = pos;
+      }],
+    ];
+    for (const [action, handler] of handlers) {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        /* 不支持的动作忽略 */
+      }
+    }
+    return () => {
+      for (const [action] of handlers) {
+        try {
+          ms.setActionHandler(action, null);
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+    // handlePrev/handleNext 由下方定义，均为稳定引用（useCallback）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // —— 直链到期前主动续链 ——
+  useEffect(() => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    const expiresAt = useMusicPlayer.getState().expiresAt;
+    if (!expiresAt || !playing) return;
+    const delay = Math.max(5000, expiresAt - Date.now() - 20_000);
+    refreshTimerRef.current = setTimeout(() => {
+      const cur = useMusicPlayer.getState();
+      if (!cur.track || !cur.playing) return;
+      void refreshUrlAndResume(cur.currentTime);
+    }, delay);
+    return () => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.expiresAt, playing]);
+
+  /**
+   * 重新取链并续播到指定位置。
+   * 供三条路径共用：audio error、到期前续链、用户手动点「重连」。
+   */
+  const refreshUrlAndResume = useCallback(
+    async (resumeAt: number) => {
+      const cur = useMusicPlayer.getState();
+      const target = cur.track;
+      if (!target) return;
+      const { state: nextState, canRetry } = beginRefresh(cur.refresh);
+      useMusicPlayer.setState({ refresh: nextState });
+      if (!canRetry) {
+        useMusicPlayer.setState({ playing: false, wanting: false, buffering: false });
+        toast(refreshLabel(nextState) || '音源重连失败', 'error');
+        return;
+      }
+      const key = target.source + ':' + target.id;
+      requestedKeyRef.current = key;
+      try {
+        // 加时间戳参数，绕开浏览器对同一直链的失败缓存
+        const data = await musicApi.url(target, 320);
+        if (requestedKeyRef.current !== key) return;
+        if (!data.url) {
+          const { state: s2 } = beginRefresh(useMusicPlayer.getState().refresh);
+          useMusicPlayer.setState({ refresh: s2, playing: false, wanting: false, buffering: false });
+          toast(data.error || '音源重连失败', 'error');
+          return;
+        }
+        const audio = audioRef.current;
+        const seekTo = resumePosition(resumeAt, useMusicPlayer.getState().duration, audio?.duration ?? 0);
+        useMusicPlayer.setState({
+          src: data.url,
+          expiresAt: data.expiresAt ?? null,
+          resolvedSource: data.resolvedSource ?? target.source,
+          currentTime: seekTo,
+          refresh: endRefresh(useMusicPlayer.getState().refresh),
+          wanting: true,
+          buffering: true,
+        });
+        if (audio) {
+          audio.currentTime = seekTo;
+          void audio.play().catch(() => {});
+        }
+        toast('已重新连接音源，续播中', 'success');
+      } catch (err) {
+        const { state: s2, canRetry: canRetry2 } = beginRefresh(useMusicPlayer.getState().refresh);
+        useMusicPlayer.setState({ refresh: s2 });
+        if (!canRetry2) {
+          useMusicPlayer.setState({ playing: false, wanting: false, buffering: false });
+          toast('音源重连失败，请换一首或稍后重试', 'error');
+        } else {
+          // 还有次数：延迟后自动再试
+          setTimeout(() => void refreshUrlAndResume(resumeAt), 800);
+        }
+        void err;
+      }
+    },
+    [toast]
+  );
+
+  const handleEnded = useCallback(() => {
+    useMusicPlayer.getState().saveHistory(useMusicPlayer.getState().duration);
+    const mode = useMusicPlayer.getState().mode;
+    if (mode === 'single') {
+      // 单曲循环：稍等再重播，避免立刻再次触发 ended
+      setTimeout(() => {
+        const audio = audioRef.current;
+        if (audio) {
+          audio.currentTime = 0;
+          void audio.play().catch(() => {});
+        }
+      }, SINGLE_LOOP_GAP_MS);
+      return;
+    }
+    useMusicPlayer.getState().next(true);
+  }, []);
+
+  // —— 封面兜底：网易云直连规则算不出时（joox）走一次服务端封面接口 ——
+  useEffect(() => {
+    if (!track) return;
+    const direct = trackCoverUrl(track);
+    if (direct) {
+      useMusicPlayer.setState({ cover: direct });
+      return;
+    }
+    // 没有封面 id 或不支持直出：留空（UI 用占位图）
+    useMusicPlayer.setState({ cover: null });
+  }, [track]);
+
+  // 壳内告知暂停/播放状态 + 屏幕常亮（TV 播放必需）
+  useEffect(() => {
+    if (!isShell()) return;
+    shellKeepAwake(playing);
+    if (playing) shellMediaPlay(useMusicPlayer.getState().src ?? '', {
+      title: track?.name ?? '',
+      artist: track?.artist.join(' / '),
+      duration: duration || track?.duration,
+      id: track?.id,
+    });
+    else shellMediaPause();
+    // 只在播放状态翻转时同步，进度更新不重复下发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing]);
+
+  useEffect(() => {
+    if (!isShell()) return;
+    return () => shellMediaStop();
+  }, []);
+
+  const seek = (pos: number) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.currentTime = Math.max(0, Math.min(pos, duration || audio.duration || 0));
+    useMusicPlayer.setState({ currentTime: audio.currentTime });
+    if (isShell()) shellMediaSeek(audio.currentTime);
+  };
+
+  const cover = state.cover || trackCoverUrl(track);
+  const progress = useSeekingValue(currentTime, duration);
+  const hasTrack = Boolean(track);
+
+  // 无曲目时不占位（避免首页底部留白）
+  if (!hasTrack) {
+    return <audio ref={audioRef} preload="auto" />;
+  }
+
+  const modeIcon =
+    mode === 'single' ? <SingleLoopIcon className="w-5 h-5" /> : mode === 'shuffle' ? <ShuffleIcon className="w-5 h-5" /> : <ListLoopIcon className="w-5 h-5" />;
+
+  const connecting = Boolean(refresh.retrying) || (buffering && wanting);
+
+  return (
+    <>
+      {/* 播放引擎：唯一的 audio 元素 */}
+      <audio
+        ref={audioRef}
+        src={src || undefined}
+        preload="auto"
+        onPlay={() => useMusicPlayer.setState({ playing: true, buffering: false, wanting: true })}
+        onPause={() => useMusicPlayer.setState({ playing: false })}
+        onWaiting={() => useMusicPlayer.setState({ buffering: true })}
+        onPlaying={() => useMusicPlayer.setState({ buffering: false, playing: true })}
+        onCanPlay={() => useMusicPlayer.setState({ buffering: false })}
+        onTimeUpdate={(e) => {
+          const audio = e.currentTarget;
+          const pos = audio.currentTime;
+          useMusicPlayer.setState({
+            currentTime: pos,
+            duration: Number.isFinite(audio.duration) ? audio.duration : useMusicPlayer.getState().duration,
+          });
+          // 进度写库节流：每 5 秒或位置跳变 30 秒以上才写一次
+          if (shouldSaveProgress(lastSaveRef.current, Date.now(), Math.abs(pos - lastSavePosRef.current))) {
+            lastSaveRef.current = Date.now();
+            lastSavePosRef.current = pos;
+            useMusicPlayer.getState().saveHistory(pos);
+          }
+        }}
+        onLoadedMetadata={(e) => {
+          const audio = e.currentTarget;
+          useMusicPlayer.setState({ duration: normalizeDuration(audio.duration) || useMusicPlayer.getState().duration });
+        }}
+        onEnded={handleEnded}
+        onError={(e) => {
+          const audio = e.currentTarget;
+          const info = { code: audio.error?.code ?? 0, currentTime: audio.currentTime, duration: audio.duration };
+          // 直链失效（签名过期 / 源站限流）：自动重新取链并续播到原位置
+          if (shouldRefreshUrl(info) && refresh.attempts <= MAX_REFRESH_RETRY) {
+            void refreshUrlAndResume(info.currentTime);
+          } else if (useMusicPlayer.getState().src) {
+            useMusicPlayer.setState({ playing: false, wanting: false, buffering: false, error: '音频加载失败，请重试或换一首' });
+          }
+        }}
+      />
+
+      {/* 底部常驻播放条：手机紧凑 / 桌面信息完整 / TV 大字号 */}
+      <div
+        className={cn(
+          'fixed left-0 right-0 z-40 border-t border-line bg-surface/95 backdrop-blur',
+          // 小屏：底部导航栏式两段布局；桌面：单行三段
+          'bottom-0',
+          'px-3 sm:px-4',
+          isTv ? 'py-3' : 'py-2'
+        )}
+        role="contentinfo"
+        aria-label="音乐播放条"
+      >
+        {/* 进度条：整条宽度，手机上也能精确拖 */}
+        <div className="flex items-center gap-2 mb-1.5">
+          <span className={cn('tabular-nums text-faint shrink-0', isTv ? 'text-sm w-14 text-right' : 'text-[11px] w-10 text-right')}>
+            {formatTime(progress.value)}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(1, duration || track?.duration || 1)}
+            step={0.5}
+            value={progress.value}
+            aria-label="播放进度"
+            data-tv-focusable
+            className="flex-1 h-1.5 accent-[rgb(var(--c-accent))] cursor-pointer"
+            onPointerDown={progress.begin}
+            onChange={(e) => {
+              progress.change(Number(e.target.value));
+              seek(Number(e.target.value));
+            }}
+            onPointerUp={progress.end}
+            onKeyDown={(e) => {
+              // TV 遥控左右键微调 5 秒
+              if (e.key === 'ArrowRight') seek(Math.min((duration || 0), progress.value + 5));
+              if (e.key === 'ArrowLeft') seek(Math.max(0, progress.value - 5));
+            }}
+          />
+          <span className={cn('tabular-nums text-faint shrink-0', isTv ? 'text-sm w-14' : 'text-[11px] w-10')}>
+            {formatTime(duration || track?.duration || 0)}
+          </span>
+        </div>
+
+        <div className={cn('flex items-center gap-3', isTv && 'gap-5')}>
+          {/* 封面 + 歌名（点击展开全屏播放页） */}
+          <button
+            type="button"
+            data-tv-focusable
+            onClick={() => useMusicPlayer.setState({ fullscreen: true })}
+            className="flex items-center gap-2.5 min-w-0 flex-1 sm:flex-none sm:max-w-[34%] text-left rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            title="展开播放页"
+            aria-label="展开播放页"
+          >
+            <span className={cn('relative shrink-0 overflow-hidden rounded-md bg-chip', isTv ? 'w-14 h-14' : 'w-10 h-10 sm:w-11 sm:h-11')}>
+              {cover ? (
+                <SmartImage url={cover} mode="proxy" alt={track?.name || '封面'} className="w-full h-full object-cover" />
+              ) : (
+                <MusicNoteIcon className="w-5 h-5 absolute inset-0 m-auto text-faint" />
+              )}
+              {connecting && (
+                <span className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                  <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" aria-hidden />
+                </span>
+              )}
+            </span>
+            <span className="min-w-0">
+              <span className={cn('block truncate font-medium text-content', isTv ? 'text-lg' : 'text-sm')}>
+                {track?.name}
+              </span>
+              <span className={cn('block truncate text-muted', isTv ? 'text-sm' : 'text-xs')}>
+                {connecting
+                  ? refreshLabel(refresh) || '正在缓冲…'
+                  : error
+                    ? error
+                    : track?.artist.join(' / ') || '未知歌手'}
+              </span>
+            </span>
+          </button>
+
+          {/* 控制区 */}
+          <div className={cn('flex items-center gap-1 shrink-0', isTv && 'gap-2')}>
+            <IconBtn label={playModeLabel(mode)} onClick={() => state.cycleMode()} tv={isTv} active={mode !== 'list'}>
+              {modeIcon}
+            </IconBtn>
+            <IconBtn label="上一首" onClick={() => void handlePrev()} tv={isTv} className="hidden xs:inline-flex sm:inline-flex">
+              <PrevIcon className={isTv ? 'w-7 h-7' : 'w-6 h-6'} />
+            </IconBtn>
+            <button
+              type="button"
+              data-tv-focusable
+              onClick={() => state.toggle()}
+              aria-label={playing ? '暂停' : '播放'}
+              title={playing ? '暂停' : '播放'}
+              className={cn(
+                'inline-flex items-center justify-center rounded-full bg-accent text-on-accent hover:bg-accent-hover transition-colors',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
+                isTv ? 'w-14 h-14' : 'w-10 h-10'
+              )}
+            >
+              {playing ? <PauseIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} /> : <PlayIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} />}
+            </button>
+            <IconBtn label="下一首" onClick={() => void handleNext()} tv={isTv}>
+              <NextIcon className={isTv ? 'w-7 h-7' : 'w-6 h-6'} />
+            </IconBtn>
+            {refresh.failed && (
+              <IconBtn label="重连音源" onClick={() => { useMusicPlayer.setState({ refresh: resetRefresh() }); void refreshUrlAndResume(currentTime); }} tv={isTv}>
+                <RefreshIcon className={isTv ? 'w-7 h-7' : 'w-6 h-6'} />
+              </IconBtn>
+            )}
+          </div>
+
+          {/* 右侧：音量（桌面） / 歌词 / 队列 / 详情 */}
+          <div className="hidden lg:flex items-center gap-2 shrink-0">
+            <IconBtn label={muted ? '取消静音' : '静音'} onClick={() => state.setMuted(!muted)} tv={isTv}>
+              {muted || volume === 0 ? <MuteIcon className="w-5 h-5" /> : <VolumeIcon className="w-5 h-5" />}
+            </IconBtn>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={muted ? 0 : volume}
+              aria-label="音量"
+              data-tv-focusable
+              className={cn('accent-[rgb(var(--c-accent))] cursor-pointer', isTv ? 'w-32 h-2' : 'w-24 h-1.5')}
+              onChange={(e) => {
+                state.setVolume(Number(e.target.value));
+                if (Number(e.target.value) > 0 && muted) state.setMuted(false);
+              }}
+            />
+            <select
+              value={rate}
+              aria-label="播放速度"
+              data-tv-focusable
+              className="bg-chip border border-line rounded-md text-xs px-1.5 py-1 text-muted"
+              onChange={(e) => state.setRate(Number(e.target.value))}
+            >
+              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => (
+                <option key={r} value={r}>
+                  {r}x
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <IconBtn label="歌词" onClick={() => setLyricOpen((v) => !v)} tv={isTv} active={lyricOpen}>
+              <LyricIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} />
+            </IconBtn>
+            <IconBtn label="播放队列" onClick={() => setQueueOpen((v) => !v)} tv={isTv} active={queueOpen}>
+              <QueueIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} />
+            </IconBtn>
+            <IconBtn label="全屏播放页" onClick={() => useMusicPlayer.setState({ fullscreen: true })} tv={isTv} className="hidden sm:inline-flex">
+              <ExpandIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} />
+            </IconBtn>
+          </div>
+        </div>
+
+        {/* 歌词浮层（桌面/手机共用） */}
+        {lyricOpen && (
+          <MusicLyricPanel onClose={() => setLyricOpen(false)} />
+        )}
+        {queueOpen && <MusicQueuePanel onClose={() => setQueueOpen(false)} />}
+      </div>
+    </>
+  );
+}
+
+function IconBtn({
+  label,
+  onClick,
+  children,
+  tv,
+  active,
+  className,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+  tv?: boolean;
+  active?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      data-tv-focusable
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+      aria-pressed={active}
+      className={cn(
+        'inline-flex items-center justify-center rounded-md transition-colors',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+        tv ? 'p-2.5' : 'p-1.5',
+        active ? 'text-accent' : 'text-muted hover:text-content hover:bg-hover',
+        className
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+

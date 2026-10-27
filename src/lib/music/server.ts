@@ -1,0 +1,588 @@
+/**
+ * 音乐服务端统一封装：搜索 / 直链 / 歌词 / 详情 / 榜单。
+ *
+ * 三条设计原则（对应 task-3 验收与 Lead 补充要求）：
+ * 1. 探测式取链：拿到直链后必须用 Range: bytes=0-0 实际探测一次，
+ *    只有 200/206 且 content-type 为音频才返回——上游给的直链里有相当一部分
+ *    是 403 防盗链或已过期的签名地址，直接丢给 audio 元素只会得到「播放失败」。
+ *    失败自动换下一个候选（同源换码率，再换另一个音源里的同一首歌）。
+ * 2. 短 TTL 内存缓存 + 过期即弃：上游直链带时间戳签名（实测 URL 内含
+ *    /20261027134156/），过期后必定 403。命中缓存后仍实际探测一次，
+ *    避免「缓存把一条死链喂给播放器」。
+ * 3. 永不 500：上游 503 / 限流 / 返回 HTML 全部收敛成 error 字段，
+ *    路由层固定返回 200，前端按 error 展示中文提示并自动重试。
+ *
+ * 对外只暴露契约里的类型（src/lib/types.ts「听歌」小节）。
+ */
+
+import type {
+  MusicTrack,
+  MusicUrlResult,
+  MusicUrlResponse,
+  MusicLyric,
+  MusicAlbum,
+  MusicPlaylist,
+  MusicArtist,
+  MusicChart,
+  MusicSearchType,
+  MusicSearchResponse,
+  MusicDetailResponse,
+  MusicLyricResponse,
+} from '@/lib/types';
+import { fetchUpstream } from '@/lib/fetch-utils';
+import {
+  GD_API,
+  MUSIC_SOURCE_KEYS,
+  dedupeTracks,
+  getAdapter,
+  normalizeGdPlaylistTrack,
+  normalizeMusicSourceKey,
+  neteaseOfficialLyric,
+  neteaseOfficialSearch,
+  type MusicSourceKey,
+} from './sources';
+
+/** 直链缓存时长：Lead 要求 5~10 分钟，取 7 分钟 */
+export const URL_CACHE_TTL_MS = 7 * 60 * 1000;
+/** 歌曲列表/榜单缓存 */
+const LIST_CACHE_TTL_MS = 5 * 60 * 1000;
+const LYRIC_CACHE_TTL_MS = 30 * 60 * 1000;
+const DETAIL_CACHE_TTL_MS = 10 * 60 * 1000;
+/** 直链探测超时：超过就换下一个候选，用户等不起 */
+export const PROBE_TIMEOUT_MS = 8000;
+/** 搜索结果硬上限（与 route 层、契约一致） */
+export const MUSIC_SEARCH_LIMIT = 50;
+
+// MusicUrlResponse 由 src/lib/types.ts 唯一定义（契约 §10 C1），这里直接复用，
+// 不再本地重声明，避免两处字段漂移。服务端额外语义：
+// - expiresAt：服务端判定的直链有效期，前端据此提前续链；
+// - resolvedSource：实际提供直链的音源（可能因版权差异换源）；
+// - track：实际播放的那一条曲目，壳取链后直接交给原生播放器。
+
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+  storedAt: number;
+}
+
+const urlCache = new Map<string, CacheEntry<MusicUrlResponse>>();
+const miscCache = new Map<string, CacheEntry<unknown>>();
+/** 同一曲目的并发取链合并：连续点两次「播放」不应打两次上游 */
+const inflight = new Map<string, Promise<MusicUrlResponse>>();
+
+function cacheGet<T>(map: Map<string, CacheEntry<unknown>>, key: string): T | undefined {
+  const hit = map.get(key);
+  if (!hit) return undefined;
+  if (Date.now() > hit.expiresAt) {
+    map.delete(key);
+    return undefined;
+  }
+  return hit.value as T;
+}
+
+function cacheSet<T>(map: Map<string, CacheEntry<unknown>>, key: string, value: T, ttlMs: number): void {
+  if (map.size > 800) {
+    const now = Date.now();
+    for (const [k, v] of map) if (now > v.expiresAt) map.delete(k);
+    if (map.size > 800) map.clear();
+  }
+  map.set(key, { value, expiresAt: Date.now() + ttlMs, storedAt: Date.now() });
+}
+
+/** 强类型视图：让 urlCache 也能传给泛型 cacheGet/cacheSet */
+const urlCacheView = urlCache as unknown as Map<string, CacheEntry<unknown>>;
+
+/** 测试钩子：清空全部内存缓存（含在途请求表） */
+export function __resetMusicCaches(): void {
+  urlCache.clear();
+  miscCache.clear();
+  inflight.clear();
+}
+
+const AUDIO_MIME = /^(audio\/|application\/octet-stream|binary\/octet-stream)/i;
+
+/**
+ * 直链探测：Range 取首字节。只用 HEAD 不够——部分 CDN 对 HEAD 返回 200 但对 GET 403。
+ * 返回 ok 或带中文原因的失败结果。
+ */
+export async function probeAudioUrl(
+  url: string,
+  fetcher: typeof fetchUpstream = fetchUpstream
+): Promise<{ ok: boolean; reason?: string; contentType?: string }> {
+  if (!url) return { ok: false, reason: '空地址' };
+  try {
+    const res = await fetcher(url, {
+      timeoutMs: PROBE_TIMEOUT_MS,
+      headers: { Range: 'bytes=0-0', 'User-Agent': 'LibreTV-Plus/1.0' },
+    });
+    if (res.status !== 200 && res.status !== 206) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        /* 只关心头部，取消 body */
+      }
+      return { ok: false, reason: '直链不可用（HTTP ' + res.status + '）' };
+    }
+    const rawType = res.headers.get('content-type');
+    const contentType = (rawType || '').toLowerCase();
+    try {
+      await res.body?.cancel();
+    } catch {
+      /* ignore */
+    }
+    // 只在「响应头明确声明了非音频类型」时拒绝（典型是 200 但内容是 HTML 拦截页，
+    // 例如防盗链返回的 text/html）。没有 content-type 的 CDN 一律放行——
+    // 缺头不等于坏链，拿它当失败会把可用直链误杀。
+    if (rawType && !AUDIO_MIME.test(contentType) && !/mpegurl|mpeg|mp4|aac|flac|ogg/.test(contentType)) {
+      return { ok: false, reason: '直链类型异常（' + contentType + '）', contentType };
+    }
+    return { ok: true, contentType };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : '直链探测失败' };
+  }
+}
+
+// —— 搜索 ——
+
+/** 搜索内部结果：带上「是否用了官方降级通道」，由 route 组装成 MusicSearchResponse */
+export interface MusicSearchResult {
+  list: MusicTrack[];
+  source: MusicSourceKey;
+  /** 数据来自官方备用通道（gdstudio 不可用时） */
+  fallback?: boolean;
+  error?: string;
+}
+
+export async function searchMusic(params: {
+  keyword: string;
+  source?: string | null;
+  page?: number;
+  limit?: number;
+}): Promise<MusicSearchResult> {
+  const keyword = (params.keyword || '').trim().slice(0, 100);
+  const source = normalizeMusicSourceKey(params.source);
+  const page = Math.max(1, Math.min(20, Number(params.page) || 1));
+  const limit = Math.max(1, Math.min(MUSIC_SEARCH_LIMIT, Number(params.limit) || 20));
+  if (!keyword) return { list: [], source };
+  const cacheKey = 'search:' + source + ':' + keyword + ':' + page + ':' + limit;
+  const cached = cacheGet<MusicTrack[]>(miscCache, cacheKey);
+  if (cached) return { list: cached, source };
+
+  try {
+    const adapter = getAdapter(source);
+    const raw = await adapter.search({ keyword, page, limit });
+    const list = dedupeTracks(raw, MUSIC_SEARCH_LIMIT);
+    if (list.length > 0) {
+      cacheSet(miscCache, cacheKey, list, LIST_CACHE_TTL_MS);
+      return { list, source };
+    }
+  } catch {
+    // 落到下面的官方备用通道
+  }
+
+  // 降级：网易云官方搜索（joox 搜不到时也用它兜底，避免空结果）
+  try {
+    const list = dedupeTracks(await neteaseOfficialSearch(keyword, limit), MUSIC_SEARCH_LIMIT);
+    if (list.length > 0) {
+      cacheSet(miscCache, cacheKey, list, LIST_CACHE_TTL_MS);
+      return { list, source: 'netease', fallback: true };
+    }
+  } catch {
+    /* 两条通道都挂了 */
+  }
+  return {
+    list: [],
+    source,
+    error: '音源暂时不可用（上游限流或网络异常），请稍后重试',
+  };
+}
+
+export function normalizeSearchType(input: string | null | undefined): MusicSearchType {
+  const v = (input || '').trim().toLowerCase();
+  if (v === 'album' || v === 'artist' || v === 'playlist') return v;
+  return 'song';
+}
+
+/** 供 /api/music/search 直接使用：组包成契约里的 MusicSearchResponse */
+export async function searchMusicResponse(params: {
+  keyword: string;
+  source?: string | null;
+  type?: string | null;
+  page?: number;
+  limit?: number;
+}): Promise<MusicSearchResponse> {
+  const type = normalizeSearchType(params.type);
+  const result = await searchMusic({
+    keyword: params.keyword,
+    source: params.source,
+    page: params.page,
+    limit: params.limit,
+  });
+  const response: MusicSearchResponse = {
+    sourceKey: result.source,
+    type: 'song',
+    list: result.list,
+    total: result.list.length,
+  };
+  if (result.error) response.error = result.error;
+  else if (type !== 'song') response.error = '当前音源仅支持歌曲搜索，已按歌曲展示结果';
+  return response;
+}
+
+// —— 直链（探测式校验 + 候选回退 + 缓存） ——
+
+/** 同一首歌在另一个音源里的候选：按「歌名 + 主歌手」反查 */
+async function findCrossSourceCandidates(track: Pick<MusicTrack, 'name' | 'artist' | 'source'>): Promise<MusicTrack[]> {
+  const primary = track.artist?.[0] || '';
+  const keyword = (track.name + ' ' + primary).trim();
+  if (!keyword) return [];
+  const out: MusicTrack[] = [];
+  for (const key of MUSIC_SOURCE_KEYS) {
+    if (key === track.source) continue;
+    try {
+      const list = await getAdapter(key).search({ keyword, page: 1, limit: 10 });
+      const matched = list.filter(
+        (t) =>
+          t.name.trim().toLowerCase() === track.name.trim().toLowerCase() &&
+          (primary ? t.artist.some((a) => a.includes(primary) || primary.includes(a)) : true)
+      );
+      out.push(...matched.slice(0, 2));
+    } catch {
+      /* 单个音源失败不影响其它候选 */
+    }
+  }
+  return out;
+}
+
+function brCandidates(br: number): number[] {
+  const primary = Math.max(128, Math.min(999, Number(br) || 320));
+  // 高码率常因版权降级到 128：依次尝试，避免「320 没货就报错」
+  return Array.from(new Set([primary, 320, 192, 128].filter((b) => b <= Math.max(primary, 320))));
+}
+
+/**
+ * 取播放直链。
+ *
+ * 候选顺序：曲目自身 → 同曲目换码率 → 另一音源里的同一首歌（版权交叉回退）。
+ * 每个候选都要过 probeAudioUrl；全部失败返回带中文 error 的结果（HTTP 仍 200）。
+ */
+export async function resolveMusicUrl(params: {
+  track: MusicTrack;
+  br?: number;
+  /** 测试注入 */
+  probe?: typeof probeAudioUrl;
+  /** 跨源回退开关：单测里关掉以免打真实网络 */
+  crossSource?: boolean;
+}): Promise<MusicUrlResponse> {
+  const { track } = params;
+  const br = Number(params.br) || 320;
+  const probe = params.probe ?? probeAudioUrl;
+  const allowCross = params.crossSource ?? true;
+  const cacheKey = 'url:' + track.source + ':' + track.id + ':' + br;
+
+  const cached = urlCache.get(cacheKey);
+  if (cached && cached.value.url && Date.now() <= cached.expiresAt) {
+    // 缓存命中仍要判活：签名直链的过期时间不受我们控制
+    const verdict = await probe(cached.value.url);
+    if (verdict.ok) {
+      const expiresAt = Math.min(cached.value.expiresAt ?? Infinity, Date.now() + URL_CACHE_TTL_MS);
+      return { ...cached.value, expiresAt };
+    }
+    urlCache.delete(cacheKey);
+  }
+
+  const running = inflight.get(cacheKey);
+  if (running) return running;
+
+  const task = (async (): Promise<MusicUrlResponse> => {
+    const attempt = async (cand: { track: MusicTrack; br: number }): Promise<MusicUrlResponse | null> => {
+      try {
+        const adapter = getAdapter(cand.track.source);
+        const result = await adapter.resolveUrl(cand.track, cand.br);
+        if (!result.url) return null;
+        const verdict = await probe(result.url);
+        if (!verdict.ok) return null;
+        return {
+          sourceKey: cand.track.sourceKey,
+          id: track.id,
+          url: result.url,
+          br: result.br || cand.br,
+          size: result.size,
+          expiresAt: Date.now() + URL_CACHE_TTL_MS,
+          resolvedSource: cand.track.source,
+          track: cand.track,
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    for (const b of brCandidates(br)) {
+      const hit = await attempt({ track, br: b });
+      if (hit) {
+        cacheSet(urlCacheView, cacheKey, hit, URL_CACHE_TTL_MS);
+        return hit;
+      }
+    }
+
+    // 交叉回退：同一首歌在另一个音源里的版本（版权差异导致的「网易云没货、Joox 有」）
+    if (allowCross) {
+      try {
+        const cross = await findCrossSourceCandidates(track);
+        for (const alt of cross) {
+          const hit = await attempt({ track: alt, br: 320 });
+          if (hit) {
+            cacheSet(urlCacheView, cacheKey, hit, URL_CACHE_TTL_MS);
+            return hit;
+          }
+        }
+      } catch {
+        /* 交叉回退失败不改变错误语义 */
+      }
+    }
+
+    return {
+      sourceKey: track.sourceKey,
+      id: track.id,
+      br,
+      error: '该曲目暂无可用播放地址（多为版权付费曲目），已尝试更换音源',
+    };
+  })();
+
+  inflight.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inflight.delete(cacheKey);
+  }
+}
+
+/**
+ * 判断一条已签发的直链是否需要刷新（前端播放器与壳共用同一判定）。
+ * 提前 20 秒刷新，避免「正好播到边界时断流」。
+ */
+export function needsUrlRefresh(result: Pick<MusicUrlResult, 'expiresAt'>, now = Date.now()): boolean {
+  if (!result.expiresAt) return false;
+  return now >= result.expiresAt - 20_000;
+}
+
+// —— 歌词 ——
+
+export async function fetchMusicLyric(track: Pick<MusicTrack, 'id' | 'lyricId' | 'source'>): Promise<MusicLyric> {
+  const key = 'lyric:' + track.source + ':' + (track.lyricId || track.id);
+  const cached = cacheGet<MusicLyric>(miscCache, key);
+  if (cached) return cached;
+  let out: MusicLyric = {};
+  try {
+    out = await getAdapter(track.source).lyric(track);
+  } catch {
+    out = {};
+  }
+  if (!out.lrc && normalizeMusicSourceKey(track.source) === 'netease') {
+    // gdstudio 歌词通道挂了 → 官方接口
+    try {
+      out = await neteaseOfficialLyric(track.lyricId || track.id);
+    } catch {
+      out = {};
+    }
+  }
+  // 纯音乐 / 无歌词不缓存：上游偶发返回空，缓存空结果会让用户一直看不到词
+  if (out.lrc) cacheSet(miscCache, key, out, LYRIC_CACHE_TTL_MS);
+  return out;
+}
+
+/** 供 /api/music/lyric 使用 */
+export async function fetchMusicLyricResponse(
+  track: Pick<MusicTrack, 'id' | 'lyricId' | 'source'>
+): Promise<MusicLyricResponse> {
+  try {
+    const lyric = await fetchMusicLyric(track);
+    if (!lyric.lrc && !lyric.tlyric) return { lyric, error: '该曲目暂无歌词' };
+    return { lyric };
+  } catch (err) {
+    return { lyric: {}, error: describeMusicError(err) };
+  }
+}
+
+// —— 榜单 ——
+
+/** 网易云官方榜单 id（实测免登录可读，gdstudio types=playlist 能取出曲目） */
+export const NETEASE_CHARTS: readonly MusicChart[] = [
+  { key: '3778678', name: '热歌榜', source: 'netease' },
+  { key: '3779629', name: '新歌榜', source: 'netease' },
+  { key: '19723756', name: '飙升榜', source: 'netease' },
+  { key: '2884035', name: '原创榜', source: 'netease' },
+] as const;
+
+/** 榜单列表（不发网络请求：前端首屏即可渲染 Tab） */
+export function listMusicCharts(source?: string | null): MusicChart[] {
+  const key = normalizeMusicSourceKey(source);
+  // Joox 无稳定的公开榜单接口：返回空列表 + 由路由给出说明，而不是伪造一个假榜单
+  if (key !== 'netease') return [];
+  return NETEASE_CHARTS.map((c) => ({ ...c }));
+}
+
+export interface MusicChartResult {
+  chart: MusicChart;
+  list: MusicTrack[];
+  error?: string;
+}
+
+/** 拉取榜单曲目（走 gdstudio types=playlist，返回的是网易云原始结构） */
+export async function fetchMusicChart(chartKey: string, limit = 50): Promise<MusicChartResult> {
+  const key = (chartKey || '').trim();
+  const known = NETEASE_CHARTS.find((c) => c.key === key);
+  if (!known) return { chart: { key, name: '未知榜单', source: 'netease' }, list: [], error: '未知榜单' };
+  const cap = Math.max(1, Math.min(200, Number(limit) || 50));
+  const cacheKey = 'chart:' + key + ':' + cap;
+  const cached = cacheGet<{ list: MusicTrack[]; chart: MusicChart }>(miscCache, cacheKey);
+  if (cached) return cached;
+
+  try {
+    const sp = new URLSearchParams({ types: 'playlist', source: 'netease', id: key });
+    const res = await fetchUpstream(GD_API + '?' + sp.toString(), { timeoutMs: 10000 });
+    if (!res.ok) throw new Error('上游返回 HTTP ' + res.status);
+    const data = (await res.json()) as {
+      playlist?: { tracks?: unknown[]; name?: string; coverImgUrl?: string; trackCount?: number };
+    };
+    const tracks = data?.playlist?.tracks;
+    if (!Array.isArray(tracks)) throw new Error('榜单数据格式异常');
+    const list: MusicTrack[] = [];
+    for (const raw of tracks) {
+      const t = normalizeGdPlaylistTrack(raw as never, 'netease');
+      if (t) list.push(t);
+      if (list.length >= cap) break;
+    }
+    const chart: MusicChart = {
+      key,
+      name: data.playlist?.name || known.name,
+      source: 'netease',
+      cover: data.playlist?.coverImgUrl,
+      trackIds: list.map((t) => t.id),
+    };
+    const value = { chart, list };
+    if (list.length > 0) cacheSet(miscCache, cacheKey, value, LIST_CACHE_TTL_MS);
+    return value;
+  } catch (err) {
+    return { chart: { ...known }, list: [], error: describeMusicError(err) };
+  }
+}
+
+// —— 详情（专辑 / 歌单 / 歌手） ——
+
+function tracksFrom(raw: unknown[], source: MusicSourceKey = 'netease'): MusicTrack[] {
+  const out: MusicTrack[] = [];
+  for (const item of raw) {
+    const t = normalizeGdPlaylistTrack(item as never, source);
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+/**
+ * 专辑 / 歌单 / 歌手详情。
+ * gdstudio 只稳定支持 playlist（返回网易云原始结构）；album/artist 不支持时
+ * 明确告知用户去搜索，而不是返回空白页。
+ */
+export async function fetchMusicDetailResponse(params: {
+  type: 'album' | 'playlist' | 'artist';
+  id: string;
+  source?: string | null;
+}): Promise<MusicDetailResponse> {
+  const { type } = params;
+  const id = (params.id || '').trim();
+  const source = normalizeMusicSourceKey(params.source);
+  if (!id) return { error: '缺少 id 参数' };
+  const cacheKey = 'detail:' + type + ':' + source + ':' + id;
+  const cached = cacheGet<MusicDetailResponse>(miscCache, cacheKey);
+  if (cached) return cached;
+
+  if (type === 'playlist') {
+    try {
+      const sp = new URLSearchParams({ types: 'playlist', source, id });
+      const res = await fetchUpstream(GD_API + '?' + sp.toString(), { timeoutMs: 10000 });
+      if (!res.ok) throw new Error('上游返回 HTTP ' + res.status);
+      const data = (await res.json()) as {
+        playlist?: {
+          id?: string | number;
+          name?: string;
+          coverImgUrl?: string;
+          cover?: string;
+          creator?: { nickname?: string };
+          trackCount?: number;
+          description?: string;
+          tracks?: unknown[];
+        };
+        detail?: string;
+      };
+      const p = data?.playlist;
+      if (!p) throw new Error(data?.detail || '歌单数据格式异常');
+      const tracks = tracksFrom(Array.isArray(p.tracks) ? p.tracks : [], source);
+      const playlist: MusicPlaylist = {
+        id: p.id != null ? String(p.id) : id,
+        name: p.name || '歌单',
+        cover: p.coverImgUrl || p.cover,
+        creator: p.creator?.nickname,
+        trackCount: p.trackCount ?? tracks.length,
+        description: p.description,
+        source,
+      };
+      const value: MusicDetailResponse = { playlist, playlistTracks: tracks };
+      cacheSet(miscCache, cacheKey, value, DETAIL_CACHE_TTL_MS);
+      return value;
+    } catch (err) {
+      return { error: describeMusicError(err) };
+    }
+  }
+
+  const label = type === 'album' ? '专辑' : '歌手';
+  return { error: '当前音源暂不支持' + label + '详情，可在搜索框直接搜索' + label + '名称' };
+}
+
+export function makeArtist(id: string, name: string, picUrl?: string, source = 'netease'): MusicArtist {
+  return { id, name, picUrl, source };
+}
+
+export function makeAlbum(id: string, name: string, artist: string[], source = 'netease'): MusicAlbum {
+  return { id, name, artist, source };
+}
+
+/** 把曲目归一成「可播放的 MusicTrack」，路由层解析 URL 前统一走一遍 */
+export function trackFromQuery(params: {
+  id: string;
+  source?: string | null;
+  name?: string | null;
+  artist?: string | null;
+  album?: string | null;
+  picId?: string | null;
+  duration?: string | number | null;
+}): MusicTrack {
+  const source = normalizeMusicSourceKey(params.source);
+  const duration = Number(params.duration);
+  return {
+    sourceKey: source,
+    id: params.id,
+    source,
+    name: (params.name || '').trim() || '未知歌曲',
+    artist: (params.artist || '')
+      .split(/[\/,、&]/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+    album: (params.album || '').trim(),
+    picId: params.picId || undefined,
+    urlId: params.id,
+    lyricId: params.id,
+    duration: Number.isFinite(duration) && duration > 0 ? Math.round(duration) : 0,
+  };
+}
+
+/** 供路由层使用：把任意上游异常收敛成中文错误文案 */
+export function describeMusicError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (/503|502|504|限流|非 JSON|not JSON/.test(msg)) return '音源暂时不可用（上游限流），请稍后重试';
+  if (/timeout|aborted|超时/i.test(msg)) return '音源响应超时，请稍后重试';
+  if (!msg) return '音源未知错误';
+  return msg;
+}
+
+export type { MusicSourceKey };

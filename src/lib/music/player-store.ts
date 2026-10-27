@@ -1,0 +1,334 @@
+'use client';
+
+/**
+ * 听歌模块的全局播放器状态（zustand）。
+ *
+ * 关键点：
+ * - 播放器实例（<audio>）由常驻组件 MusicPlayerBar 持有，这里只放「意图」与「状态」；
+ * - 直链失效续播的计数放在 store 里，UI（播放条 / 全屏页）都能读到「正在重连音源」；
+ * - 历史与进度写 Dexie 的动作也放这里，保证只有一处写库。
+ */
+
+import { create } from 'zustand';
+import type { MusicTrack } from '@/lib/types';
+import { upsertMusicHistory } from '@/lib/db';
+import {
+  buildQueue,
+  makeQueueItem,
+  nextIndex,
+  nextPlayMode,
+  prevIndex,
+  resolvePrevAction,
+  resetRefresh,
+  type PlayMode,
+  type QueueItem,
+  type RefreshState,
+  IDLE_REFRESH,
+} from './player-core';
+
+export interface MusicPlayerState {
+  queue: QueueItem[];
+  index: number;
+  /** 当前曲目 */
+  track: MusicTrack | null;
+  /** 播放直链（由 player 组件请求 /api/music/url 后写入） */
+  src: string | null;
+  /** 直链过期时间（epoch ms） */
+  expiresAt: number | null;
+  /** 直链实际来自哪个音源（可能因版权换源） */
+  resolvedSource: string | null;
+  playing: boolean;
+  /** 用户意图播放（与 playing 区分：加载中时 playing=false 但 buffering=true） */
+  wanting: boolean;
+  buffering: boolean;
+  currentTime: number;
+  duration: number;
+  volume: number;
+  muted: boolean;
+  /** 倍速 */
+  rate: number;
+  mode: PlayMode;
+  refresh: RefreshState;
+  /** 全屏播放页是否展开 */
+  fullscreen: boolean;
+  /** 当前曲目的封面（延迟解析） */
+  cover: string | null;
+  error: string | null;
+
+  playTrack: (track: MusicTrack, list?: MusicTrack[]) => void;
+  setQueue: (tracks: MusicTrack[], startIndex: number) => void;
+  setSrc: (payload: { src: string; expiresAt?: number; resolvedSource?: string; cover?: string }) => void;
+  setPlaying: (playing: boolean) => void;
+  setBuffering: (v: boolean) => void;
+  setTime: (current: number, duration: number) => void;
+  setVolume: (v: number) => void;
+  setMuted: (v: boolean) => void;
+  setRate: (v: number) => void;
+  setMode: (mode: PlayMode) => void;
+  cycleMode: () => void;
+  setRefresh: (state: RefreshState) => void;
+  setFullscreen: (open: boolean) => void;
+  setCover: (url: string | null) => void;
+  setError: (msg: string | null) => void;
+  toggle: () => void;
+  next: (auto?: boolean) => void;
+  prev: () => { kind: 'restart' } | { kind: 'index'; index: number };
+  jumpTo: (index: number) => void;
+  removeFromQueue: (key: string) => void;
+  /** 播放进度写库（节流由调用方控制） */
+  saveHistory: (position: number) => void;
+}
+
+/** 音量等偏好持久化（localStorage 足以，不进 zustand persist 以免和服务端渲染打架） */
+const VOLUME_KEY = 'libretv-music-volume';
+const MODE_KEY = 'libretv-music-mode';
+
+function readVolume(): number {
+  if (typeof window === 'undefined') return 0.8;
+  const raw = Number(window.localStorage.getItem(VOLUME_KEY));
+  return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : 0.8;
+}
+
+function readMode(): PlayMode {
+  if (typeof window === 'undefined') return 'list';
+  const raw = window.localStorage.getItem(MODE_KEY);
+  return raw === 'single' || raw === 'shuffle' ? raw : 'list';
+}
+
+export const useMusicPlayer = create<MusicPlayerState>((set, get) => ({
+  queue: [],
+  index: -1,
+  track: null,
+  src: null,
+  expiresAt: null,
+  resolvedSource: null,
+  playing: false,
+  wanting: false,
+  buffering: false,
+  currentTime: 0,
+  duration: 0,
+  volume: readVolume(),
+  muted: false,
+  rate: 1,
+  mode: readMode(),
+  refresh: { ...IDLE_REFRESH },
+  fullscreen: false,
+  cover: null,
+  error: null,
+
+  playTrack: (track, list) => {
+    const target = list && list.length > 0 ? list : (get().queue.length > 0 ? get().queue.map((q) => q.track) : [track]);
+    const startIndex = Math.max(0, target.findIndex((t) => t.id === track.id && t.source === track.source));
+    const { queue, index } = buildQueue(target, startIndex);
+    set({
+      queue,
+      index,
+      track,
+      src: null,
+      expiresAt: null,
+      resolvedSource: null,
+      playing: false,
+      wanting: true,
+      buffering: true,
+      currentTime: 0,
+      duration: track.duration || 0,
+      refresh: { ...IDLE_REFRESH },
+      error: null,
+      cover: null,
+    });
+  },
+
+  setQueue: (tracks, startIndex) => {
+    const { queue, index } = buildQueue(tracks, startIndex);
+    const track = queue[index]?.track ?? null;
+    set({
+      queue,
+      index,
+      track,
+      src: null,
+      expiresAt: null,
+      resolvedSource: null,
+      playing: false,
+      wanting: true,
+      buffering: true,
+      currentTime: 0,
+      duration: track?.duration || 0,
+      refresh: { ...IDLE_REFRESH },
+      error: null,
+      cover: null,
+    });
+  },
+
+  setSrc: ({ src, expiresAt, resolvedSource, cover }) =>
+    set((s) => ({
+      src,
+      expiresAt: expiresAt ?? null,
+      resolvedSource: resolvedSource ?? s.track?.source ?? null,
+      cover: cover ?? s.cover,
+      error: null,
+    })),
+
+  setPlaying: (playing) => set({ playing }),
+  setBuffering: (buffering) => set({ buffering }),
+  setTime: (current, duration) =>
+    set((s) => ({
+      currentTime: current,
+      // 时长以音频元数据为准（搜索结果的 duration 常为 0）
+      duration: duration > 0 ? duration : s.duration,
+    })),
+  setVolume: (v) => {
+    const volume = Math.max(0, Math.min(1, v));
+    if (typeof window !== 'undefined') window.localStorage.setItem(VOLUME_KEY, String(volume));
+    set({ volume, muted: volume === 0 ? true : get().muted && volume === 0 });
+  },
+  setMuted: (muted) => set({ muted }),
+  setRate: (rate) => set({ rate }),
+  setMode: (mode) => {
+    if (typeof window !== 'undefined') window.localStorage.setItem(MODE_KEY, mode);
+    set({ mode });
+  },
+  cycleMode: () => {
+    const mode = nextPlayMode(get().mode);
+    if (typeof window !== 'undefined') window.localStorage.setItem(MODE_KEY, mode);
+    set({ mode });
+  },
+  setRefresh: (refresh) => set({ refresh }),
+  setFullscreen: (fullscreen) => set({ fullscreen }),
+  setCover: (cover) => set({ cover }),
+  setError: (error) => set({ error }),
+
+  toggle: () => {
+    const { track, playing } = get();
+    if (!track) return;
+    if (playing) set({ wanting: false, playing: false });
+    else set({ wanting: true });
+  },
+
+  next: (auto = false) => {
+    const { queue, index, mode } = get();
+    if (queue.length === 0) return;
+    // 单曲循环且是自然播完：重播当前（手动点下一首仍切歌）
+    if (mode === 'single' && auto) {
+      set({ src: null, currentTime: 0, wanting: true });
+      const track = queue[index]?.track ?? null;
+      set({ track });
+      return;
+    }
+    const ni = nextIndex(index, queue.length, mode);
+    if (ni < 0) return;
+    const track = queue[ni].track;
+    set({
+      index: ni,
+      track,
+      src: null,
+      expiresAt: null,
+      resolvedSource: null,
+      currentTime: 0,
+      duration: track.duration || 0,
+      refresh: { ...resetRefresh() },
+      wanting: true,
+      playing: false,
+      buffering: true,
+      error: null,
+      cover: null,
+    });
+  },
+
+  prev: () => {
+    const { currentTime, index, queue, mode } = get();
+    const action = resolvePrevAction(currentTime, index, queue.length, mode);
+    if (action.kind === 'index') {
+      const track = queue[action.index].track;
+      set({
+        index: action.index,
+        track,
+        src: null,
+        currentTime: 0,
+        duration: track.duration || 0,
+        refresh: { ...resetRefresh() },
+        wanting: true,
+        playing: false,
+        buffering: true,
+        error: null,
+        cover: null,
+      });
+    }
+    return action;
+  },
+
+  jumpTo: (index) => {
+    const { queue } = get();
+    const item = queue[index];
+    if (!item) return;
+    set({
+      index,
+      track: item.track,
+      src: null,
+      expiresAt: null,
+      resolvedSource: null,
+      currentTime: 0,
+      duration: item.track.duration || 0,
+      refresh: { ...resetRefresh() },
+      wanting: true,
+      playing: false,
+      buffering: true,
+      error: null,
+      cover: null,
+    });
+  },
+
+  removeFromQueue: (key) => {
+    const { queue, index } = get();
+    const pos = queue.findIndex((q) => q.key === key);
+    if (pos < 0) return;
+    const nextQueue = queue.filter((q) => q.key !== key);
+    if (nextQueue.length === 0) {
+      set({ queue: [], index: -1, track: null, src: null, playing: false, wanting: false, currentTime: 0, duration: 0 });
+      return;
+    }
+    if (pos < index) set({ queue: nextQueue, index: index - 1 });
+    else if (pos === index) {
+      const ni = Math.min(index, nextQueue.length - 1);
+      const track = nextQueue[ni].track;
+      set({
+        queue: nextQueue,
+        index: ni,
+        track,
+        src: null,
+        currentTime: 0,
+        duration: track.duration || 0,
+        refresh: { ...resetRefresh() },
+        cover: null,
+      });
+    } else set({ queue: nextQueue });
+  },
+
+  saveHistory: (position) => {
+    const { track } = get();
+    if (!track) return;
+    // 写库失败不能影响播放（隐私模式/配额满时 IndexedDB 会抛）
+    void upsertMusicHistory({
+      sourceKey: track.sourceKey,
+      trackId: track.id,
+      source: track.source,
+      name: track.name,
+      artist: track.artist,
+      album: track.album,
+      picId: track.picId,
+      duration: Math.round(get().duration) || track.duration || 0,
+      position: Math.max(0, Math.round(position)),
+    }).catch(() => {});
+  },
+}));
+
+/** 非 hook 场景下读取当前曲目（MediaSession、壳消息用） */
+export function currentTrack(): MusicTrack | null {
+  return useMusicPlayer.getState().track;
+}
+
+/** 队列项 → 播放队列（供「下一首播放」等一次性插入使用） */
+export function toQueueItems(tracks: readonly MusicTrack[]): QueueItem[] {
+  return tracks.map(makeQueueItem);
+}
+
+export { prevIndex, nextIndex };

@@ -35,6 +35,8 @@ import {
   db,
 } from '@/lib/db';
 import { cn } from '@/lib/utils';
+import { TvWatchControls, TvWatchHints } from '@/components/tv-watch-controls';
+import { isTvEnv } from '@/lib/tv-focus';
 
 /**
  * 播放页（唯一入口，替代旧版 watch.html → player.html 跳转链）。
@@ -252,6 +254,10 @@ function WatchContent() {
 
   const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
 
+  // TV 环境标记：只在电视上渲染遥控增强（普通浏览器/手机零副作用）
+  const [isTv, setIsTv] = useState(false);
+  useEffect(() => setIsTv(typeof window !== 'undefined' && isTvEnv(window)), []);
+
   if (!verified) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -310,6 +316,19 @@ function WatchContent() {
           </div>
         </div>
       </header>
+
+      {/* TV 遥控增强：返回键分级、M 换源、N/P 切集、播放常亮（非 TV 环境不挂载） */}
+      {isTv && (
+        <TvWatchControls
+          switchOpen={switchOpen}
+          onCloseSwitch={() => setSwitchOpen(false)}
+          onOpenSwitchSource={() => setSwitchOpen(true)}
+          canPrev={currentIndex > 0}
+          canNext={episodes.length > 0 && currentIndex < episodes.length - 1}
+          onPrevEpisode={() => goEpisode(currentIndex - 1)}
+          onNextEpisode={() => goEpisode(currentIndex + 1)}
+        />
+      )}
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-4">
@@ -466,6 +485,7 @@ function WatchContent() {
             <p className="hidden md:block text-[10px] text-faint mt-3 leading-relaxed">
               快捷键：空格 播放/暂停 · ←/→ 快退/快进 5s · ↑/↓ 音量 · F 全屏 · Alt+←/→ 切换集数
             </p>
+            {isTv && <TvWatchHints />}
           </aside>
         </div>
       </main>

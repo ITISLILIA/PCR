@@ -1,0 +1,49 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { resolveMusicUrl, trackFromQuery, describeMusicError } from '@/lib/music/server';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+/**
+ * 取播放直链。
+ * 服务端已完成「探测式校验 + 换候选 + 7 分钟缓存」，因此这里返回的 url
+ * 一定是刚刚实测可访问的音频地址；失败也只回 HTTP 200 + 中文 error。
+ */
+export async function GET(req: NextRequest) {
+  const sp = req.nextUrl.searchParams;
+  const id = (sp.get('id') || '').trim();
+  const brRaw = Number(sp.get('br'));
+  const br = brRaw === 192 || brRaw === 128 || brRaw === 320 ? brRaw : 320;
+  if (!id) {
+    return NextResponse.json(
+      { sourceKey: 'netease', id: '', br, error: '缺少歌曲 id' },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+  try {
+    const track = trackFromQuery({
+      id,
+      source: sp.get('source'),
+      name: sp.get('name'),
+      artist: sp.get('artist'),
+      album: sp.get('album'),
+      picId: sp.get('picId'),
+      duration: sp.get('duration'),
+    });
+    // resolveMusicUrl 直接返回契约里的 MusicUrlResponse（含 sourceKey/id），无需再拼字段
+    const result = await resolveMusicUrl({ track, br });
+    if (!result.url) {
+      return NextResponse.json(
+        { ...result, error: result.error || '该曲目暂无可用播放地址' },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+    // 直链本身带时效签名：允许浏览器/壳短时缓存，避免拖动进度条反复取链
+    return NextResponse.json(result, { headers: { 'Cache-Control': 'private, max-age=60' } });
+  } catch (err) {
+    return NextResponse.json(
+      { sourceKey: 'netease', id, br, error: describeMusicError(err) },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+}

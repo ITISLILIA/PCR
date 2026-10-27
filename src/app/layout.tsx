@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { Providers } from '@/components/providers';
+import { TvFocusRoot } from '@/components/tv-focus-root';
 
 export const metadata: Metadata = {
   title: {
@@ -36,13 +37,23 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* 首屏前同步主题，避免亮暗闪烁 */}
         <script
           dangerouslySetInnerHTML={{
+            // 与 src/components/theme.tsx 的 resolveThemeChoice / applyThemeToDocument 规则完全一致：
+            // 五档主题（自动/亮色/暗色/番剧/听歌）→ .dark 类 + data-skin 属性，避免首屏闪色
             __html:
-              "(function(){try{var t=localStorage.getItem('libretv-theme')||'dark';var d=t==='dark'||(t==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);}catch(e){}})()",
+              "(function(){try{var t=localStorage.getItem('libretv-theme')||'dark';var r=document.documentElement;" +
+              "var m=t==='light'?'light':(t==='anime'||t==='music')?'dark':t==='system'?(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):'dark';" +
+              "r.classList.toggle('dark',m==='dark');" +
+              "var s=t==='anime'?'anime':t==='music'?'music':null;if(s){r.setAttribute('data-skin',s);}else{r.removeAttribute('data-skin');}" +
+              "}catch(e){}})()",
           }}
         />
       </head>
       <body>
-        <Providers>{children}</Providers>
+        <Providers>
+          {/* Android TV 焦点层：只在电视环境激活（壳注入 __SHELL_PLATFORM__='androidtv'），浏览器/手机端渲染为 null */}
+          <TvFocusRoot />
+          {children}
+        </Providers>
       </body>
     </html>
   );

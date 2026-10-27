@@ -97,10 +97,16 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           <div className="flex-1 sm:hidden" />
 
           <nav className="flex items-center gap-1 ml-auto">
-            <HeaderLink href="/live" active={pathname === '/live'}>
+            <HeaderLink href="/music" active={pathname.startsWith('/music')}>
+              听歌
+            </HeaderLink>
+            <HeaderLink href="/anime" active={pathname.startsWith('/anime')}>
+              番剧
+            </HeaderLink>
+            <HeaderLink href="/live" active={pathname.startsWith('/live')}>
               直播
             </HeaderLink>
-            <HeaderLink href="/about" active={pathname === '/about'}>
+            <HeaderLink href="/about" active={pathname.startsWith('/about')}>
               关于
             </HeaderLink>
             <ThemeToggle />
