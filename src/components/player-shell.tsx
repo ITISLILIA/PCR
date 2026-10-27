@@ -1181,6 +1181,14 @@ export function PlayerShell({
           }}
         />
       )}
+      {/* 起播加载：胶片式光影过渡（替代 ArtPlayer 的旋转圈） */}
+      {showPoster && !error && (
+        <div className="cinema-loader" aria-hidden="true">
+          <div className="cinema-filmstrip">
+            <i /><i /><i /><i /><i />
+          </div>
+        </div>
+      )}
       {/* 缓冲：精密环形指示（真实 waiting/canplay 驱动，不模拟） */}
       {buffering && !error && (
         <svg className="cinema-buffer" viewBox="0 0 54 54" aria-hidden="true">
