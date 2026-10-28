@@ -58,6 +58,10 @@ function isTimeoutError(err: unknown): boolean {
  */
 async function searchSource(source: SourceConfig, wd: string): Promise<SourceSearchOutcome> {
   const start = Date.now();
+  // 小北源（flymusics）没有可用搜索通道（上游 proof 协议未破解），提前短路避免超时噪声
+  if (source.url.startsWith('flymusics:')) {
+    return { sourceKey: source.key, ok: false, error: '该源不支持搜索，仅支持 ID 直达', list: [], ms: 0 };
+  }
   const finish = (outcome: Omit<SourceSearchOutcome, 'ms'>): SourceSearchOutcome => ({
     ...outcome,
     ms: Date.now() - start,

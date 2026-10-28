@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { cmsRequestHeaders, parseDetail, parseDetailPageHtml } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
+import { fetchFlyDetail } from '@/lib/source/flymusics';
+import { resolveOfficialPageToM3u8 } from '@/lib/source/jxvip6';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SourceConfig, VideoDetail } from '@/lib/types';
 
@@ -9,6 +11,9 @@ export const runtime = 'nodejs';
 
 /** 详情结果短缓存：换源测速/多人观看同一影片时避免重复打上游 */
 const DETAIL_CACHE_TTL = 60 * 1000;
+
+/** 小北加密源固定上游（同 /api/source/flymusics） */
+const FLY_ENDPOINT = 'https://videoapi.flymusics.cn/encode';
 
 function parseSource(raw: string | null): SourceConfig | null {
   if (!raw) return null;
@@ -49,6 +54,36 @@ export async function GET(req: Request) {
     const cached = getCache<VideoDetail>(cacheKey);
     if (cached) {
       return NextResponse.json(cached);
+    }
+
+    // 小北源（flymusics 加密 MacCMS）：url 形如 flymusics:main / flymusics:backup，走专用解密通道
+    const flyMatch = /^flymusics:(main|backup)$/.exec(source.url);
+    if (flyMatch) {
+      const flySource = flyMatch[1] as 'main' | 'backup';
+      const flyVerdict = await checkUpstreamAllowed(FLY_ENDPOINT);
+      if (!flyVerdict.ok) {
+        return NextResponse.json({ error: flyVerdict.reason }, { status: 400 });
+      }
+      const flyCacheKey = `flymusics:${flySource}|${id}`;
+      const flyCached = getCache<VideoDetail>(flyCacheKey);
+      if (flyCached) return NextResponse.json(flyCached);
+      const flyDetail = await fetchFlyDetail(flySource, id);
+      if (!flyDetail || flyDetail.episodes.length === 0) {
+        return NextResponse.json({ error: '未找到播放资源' }, { status: 404 });
+      }
+      if (flySource === 'main') {
+        const resolvedEps: string[] = [];
+        let anyResolved = false;
+        for (const ep of flyDetail.episodePlatforms) {
+          const r = await resolveOfficialPageToM3u8(ep.url, ep.platform);
+          if (r) { resolvedEps.push(r.m3u8Url); anyResolved = true; }
+          else resolvedEps.push(ep.url);
+        }
+        flyDetail.episodes = resolvedEps;
+        (flyDetail as VideoDetail & { parseRequired?: boolean }).parseRequired = !anyResolved;
+      }
+      setCache(flyCacheKey, flyDetail, DETAIL_CACHE_TTL);
+      return NextResponse.json(flyDetail);
     }
 
     // 用户可控地址发起服务端请求，先过 SSRF 校验（协议白名单 + 内网/保留地址）
