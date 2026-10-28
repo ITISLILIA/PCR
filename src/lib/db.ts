@@ -81,6 +81,7 @@ export const db = new Dexie('libretv') as Dexie & {
   musicPlaylist: EntityTable<MusicPlaylistEntry, 'id'>;
   musicFavorites: EntityTable<MusicFavoriteEntry, 'id'>;
   animeHistory: EntityTable<AnimeHistoryEntry, 'id'>;
+  mediaFavorites: EntityTable<MediaFavoriteEntry, 'id'>;
 };
 
 db.version(1).stores({
@@ -107,6 +108,12 @@ db.version(4).stores({
   musicPlaylist: 'id, createdAt',
   musicFavorites: 'id, timestamp',
   animeHistory: 'id, timestamp',
+});
+
+// v5：统一收藏夹（视频 / 番剧 / 歌单 同表，按 kind 区分）。
+// 只【新增】一张表，其余沿用；升级不动既有数据。
+db.version(5).stores({
+  mediaFavorites: 'id, kind, timestamp',
 });
 
 export const MAX_HISTORY = 100;
@@ -285,6 +292,30 @@ export interface AnimeHistoryEntry {
   timestamp: number;
 }
 
+/**
+ * 统一收藏夹条目：视频 / 番剧 / 歌单 同表，用 kind 区分。
+ * 主键 id = `${kind}_${sourceKey}_${targetId}`，重复收藏只刷新时间。
+ */
+export interface MediaFavoriteEntry {
+  id: string;
+  kind: MediaFavoriteKind;
+  sourceKey: string;
+  /** 目标 id：视频 vodId / 番剧 animeId / 歌单 id */
+  targetId: string;
+  title: string;
+  cover?: string;
+  /** 副标题（演员 / 集数 / 创建者等） */
+  subtitle?: string;
+  /** 跳转线索（详情页 URL 或播放页参数） */
+  url?: string;
+  /** 额外元信息（年份 / 类型 / 时长…） */
+  meta?: string;
+  timestamp: number;
+}
+
+export type MediaFavoriteKind = 'video' | 'anime' | 'playlist';
+
+export const MAX_MEDIA_FAVORITES = 1000;
 export const MAX_MUSIC_HISTORY = 200;
 export const MAX_MUSIC_FAVORITES = 2000;
 export const MAX_ANIME_HISTORY = 200;
@@ -532,6 +563,73 @@ export async function importConfig(content: string): Promise<void> {
       });
     }
   }
+}
+
+/** 统一收藏夹主键 */
+export function mediaFavoriteKeyOf(kind: MediaFavoriteKind, sourceKey: string, targetId: string): string {
+  return `${kind}_${sourceKey}_${targetId}`;
+}
+
+/** 收藏（重复收藏只刷新时间，不重复插入；超出上限淘汰最旧） */
+export async function addMediaFavorite(
+  input: Omit<MediaFavoriteEntry, 'id' | 'timestamp'> & { id?: string }
+): Promise<MediaFavoriteEntry> {
+  const id = input.id ?? mediaFavoriteKeyOf(input.kind, input.sourceKey, input.targetId);
+  const entry: MediaFavoriteEntry = {
+    id,
+    kind: input.kind,
+    sourceKey: input.sourceKey,
+    targetId: input.targetId,
+    title: input.title,
+    cover: input.cover,
+    subtitle: input.subtitle,
+    url: input.url,
+    meta: input.meta,
+    timestamp: Date.now(),
+  };
+  await db.mediaFavorites.put(entry);
+  const count = await db.mediaFavorites.count();
+  if (count > MAX_MEDIA_FAVORITES) {
+    const oldest = await db.mediaFavorites.orderBy('timestamp').limit(count - MAX_MEDIA_FAVORITES).toArray();
+    await db.mediaFavorites.bulkDelete(oldest.map((o) => o.id));
+  }
+  return entry;
+}
+
+export async function removeMediaFavorite(kind: MediaFavoriteKind, sourceKey: string, targetId: string): Promise<void> {
+  await db.mediaFavorites.delete(mediaFavoriteKeyOf(kind, sourceKey, targetId));
+}
+
+/** 切换收藏，返回切换后的状态（true = 已收藏） */
+export async function toggleMediaFavorite(input: Omit<MediaFavoriteEntry, 'id' | 'timestamp'>): Promise<boolean> {
+  const id = mediaFavoriteKeyOf(input.kind, input.sourceKey, input.targetId);
+  const liked = await isMediaFavorite(input.kind, input.sourceKey, input.targetId);
+  if (liked) {
+    await db.mediaFavorites.delete(id);
+    return false;
+  }
+  await addMediaFavorite({ ...input, id });
+  return true;
+}
+
+export async function isMediaFavorite(kind: MediaFavoriteKind, sourceKey: string, targetId: string): Promise<boolean> {
+  return (await db.mediaFavorites.get(mediaFavoriteKeyOf(kind, sourceKey, targetId))) !== undefined;
+}
+
+/** 列出收藏；kind 省略返回全部，按收藏时间倒序 */
+export async function listMediaFavorites(kind?: MediaFavoriteKind, limit = MAX_MEDIA_FAVORITES): Promise<MediaFavoriteEntry[]> {
+  const table = kind ? db.mediaFavorites.where('kind').equals(kind) : db.mediaFavorites.orderBy('timestamp');
+  const rows = await (kind ? table.reverse().limit(limit).toArray() : table.reverse().limit(limit).toArray());
+  return rows;
+}
+
+export async function clearMediaFavorites(kind?: MediaFavoriteKind): Promise<void> {
+  if (!kind) {
+    await db.mediaFavorites.clear();
+    return;
+  }
+  const rows = await db.mediaFavorites.where('kind').equals(kind).toArray();
+  await db.mediaFavorites.bulkDelete(rows.map((r) => r.id));
 }
 
 export type { SourceConfig };

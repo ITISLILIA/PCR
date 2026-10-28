@@ -106,6 +106,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <HeaderLink href="/live" active={pathname.startsWith('/live')}>
               直播
             </HeaderLink>
+            <HeaderLink href="/favorites" active={pathname.startsWith('/favorites')}>
+              收藏
+            </HeaderLink>
             <HeaderLink href="/about" active={pathname.startsWith('/about')}>
               关于
             </HeaderLink>

@@ -10,7 +10,13 @@ import { SiteFooter } from '@/components/site-footer';
 import { Icon } from '@/components/icon';
 import { EmptyState, LoadingState, ErrorState } from '@/components/states';
 import { fetchAnimeDetail, fetchAnimeRules, searchAnime, type AnimeDetailResult } from '@/lib/anime/api-client';
-import { listAnimeHistory, type AnimeHistoryEntry } from '@/lib/db';
+import {
+  listAnimeHistory,
+  isMediaFavorite,
+  toggleMediaFavorite,
+  type AnimeHistoryEntry,
+} from '@/lib/db';
+import { useToast } from '@/components/toast';
 import type { AnimeResultItem, AnimeRule } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -305,7 +311,33 @@ function DetailView({ sourceKey, detailUrl, titleParam }: { sourceKey: string; d
   });
 
   const [roadIndex, setRoadIndex] = useState(0);
+  const [favOn, setFavOn] = useState(false);
+  const { toast } = useToast();
   const detail = query.data;
+
+  // —— 收藏（统一收藏夹 mediaFavorites，kind='anime'，targetId 用 detailUrl）——
+  useEffect(() => {
+    if (!sourceKey || !detailUrl) return;
+    let alive = true;
+    void isMediaFavorite('anime', sourceKey, detailUrl).then((v) => alive && setFavOn(v));
+    return () => {
+      alive = false;
+    };
+  }, [sourceKey, detailUrl]);
+  const toggleFav = async () => {
+    if (!sourceKey || !detailUrl) return;
+    const next = await toggleMediaFavorite({
+      kind: 'anime',
+      sourceKey,
+      targetId: detailUrl,
+      title: detail?.title || titleParam,
+      cover: detail?.cover,
+      subtitle: detail?.sourceName || '番剧',
+      url: detailUrl,
+    });
+    setFavOn(next);
+    toast(next ? '已加入收藏，在「收藏」里可找到' : '已取消收藏', 'success');
+  };
   const roads = useMemo(() => {
     if (!detail) return [] as { name: string; episodes: NonNullable<typeof detail>['episodes'] }[];
     if (detail.roads?.length) return detail.roads;
@@ -366,6 +398,20 @@ function DetailView({ sourceKey, detailUrl, titleParam }: { sourceKey: string; d
               从第 1 集开始播放
             </Link>
           ) : null}
+          <button
+            type="button"
+            data-tv-focusable
+            aria-pressed={favOn}
+            onClick={() => void toggleFav()}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-lg border px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70',
+              favOn
+                ? 'border-warning/50 bg-warning/10 text-warning'
+                : 'border-line bg-card text-muted hover:border-accent/50 hover:text-content',
+            )}
+          >
+            {favOn ? '★ 已收藏' : '☆ 收藏'}
+          </button>
           {detail.description ? (
             <p className="line-clamp-4 pt-1 text-xs leading-relaxed text-muted">{detail.description}</p>
           ) : null}

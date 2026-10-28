@@ -35,6 +35,8 @@ import {
   updateHistoryProgress,
   upsertHistory,
   db,
+  toggleMediaFavorite,
+  isMediaFavorite,
 } from '@/lib/db';
 import { cn } from '@/lib/utils';
 import { TvWatchControls, TvWatchHints } from '@/components/tv-watch-controls';
@@ -68,6 +70,7 @@ function WatchContent() {
 
   const [reversed, setReversed] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
+  const [favOn, setFavOn] = useState(false);
   const [skipPanelOpen, setSkipPanelOpen] = useState(false);
   // 播放器对外暴露的精确时间读取接口（「记录当前」用），随播放器卸载置空
   const playerApiRef = useRef<PlayerSkipApi | null>(null);
@@ -120,6 +123,30 @@ function WatchContent() {
 
   const episodes = useMemo(() => detailQuery.data?.episodes ?? [], [detailQuery.data]);
   const videoTitle = titleParam || detailQuery.data?.videoInfo?.title || '未知视频';
+
+  // —— 收藏（统一收藏夹 mediaFavorites，kind='video'）——
+  const videoCover = detailQuery.data?.videoInfo?.cover;
+  useEffect(() => {
+    if (!sourceKey || !vodId) return;
+    let alive = true;
+    void isMediaFavorite('video', sourceKey, vodId).then((v) => alive && setFavOn(v));
+    return () => {
+      alive = false;
+    };
+  }, [sourceKey, vodId]);
+  const toggleFav = async () => {
+    if (!sourceKey || !vodId) return;
+    const next = await toggleMediaFavorite({
+      kind: 'video',
+      sourceKey,
+      targetId: vodId,
+      title: videoTitle,
+      cover: videoCover,
+      subtitle: episodes.length > 1 ? `共 ${episodes.length} 集` : '电影',
+    });
+    setFavOn(next);
+    toast(next ? '已加入收藏，在「收藏」里可找到' : '已取消收藏', 'success');
+  };
 
   // 当前播放地址：优先取剧集列表中的当前集，其次直连 URL 参数
   const currentUrl = useMemo(() => {
@@ -334,6 +361,14 @@ function WatchContent() {
               }}
             >
               下载本集
+            </button>
+            <button
+              className={cn('btn-ghost btn-sm', favOn && 'text-warning')}
+              onClick={() => void toggleFav()}
+              aria-pressed={favOn}
+              title={favOn ? '取消收藏' : '收藏'}
+            >
+              {favOn ? '★ 已收藏' : '☆ 收藏'}
             </button>
             <button className="btn-ghost btn-sm" onClick={() => setSwitchOpen(true)}>
               切换资源
