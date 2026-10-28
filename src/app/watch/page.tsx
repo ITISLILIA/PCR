@@ -20,6 +20,8 @@ import { SwitchSourceModal } from '@/components/switch-source';
 import { SkipMarkPanel } from '@/components/skip-mark-panel';
 import { skipMarkKey, validateSegment, type SkipSegment } from '@/lib/skip-marks';
 import type { PlayerSkipApi } from '@/components/player-shell';
+import { PartyPanel } from '@/components/party-panel';
+import type { PartyMedia } from '@/lib/party/protocol';
 import { useToast } from '@/components/toast';
 import { enqueueDownload } from '@/components/download-manager';
 import { Icon } from '@/components/icon';
@@ -69,6 +71,8 @@ function WatchContent() {
   const [skipPanelOpen, setSkipPanelOpen] = useState(false);
   // 播放器对外暴露的精确时间读取接口（「记录当前」用），随播放器卸载置空
   const playerApiRef = useRef<PlayerSkipApi | null>(null);
+  // 一起看：底层 <video> 用来读真实播放态（PlayerShell 没有回传 paused 给页面）
+  const partyVideoRef = useRef<HTMLVideoElement | null>(null);
   // 播放框：小屏「跳过标记」抽屉要按它的底边算剩余高度，避免压住画面
   const playerFrameRef = useRef<HTMLDivElement | null>(null);
   const [sheetMaxHeight, setSheetMaxHeight] = useState<number | undefined>(undefined);
@@ -130,6 +134,27 @@ function WatchContent() {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
     return indexParam;
   }, [episodes, indexParam]);
+
+  // —— 一起看：以 source:vodId:集号 为媒体标识，切集会触发 room 里的 media-change ——
+  const partyMedia = useCallback((): PartyMedia | null => {
+    if (!currentUrl) return null;
+    return {
+      kind: 'video',
+      title: videoTitle + (episodes.length > 1 ? `（第 ${currentIndex + 1} 集）` : ''),
+      mediaId: `${sourceKey}:${vodId || currentUrl}:${currentIndex}`,
+      duration: 0,
+    };
+  }, [currentUrl, videoTitle, episodes.length, currentIndex, sourceKey, vodId]);
+
+  const applyPartySync = useCallback((position: number, playing: boolean) => {
+    const api = playerApiRef.current;
+    const video = partyVideoRef.current;
+    if (api) api.seek(position);
+    if (video) {
+      if (playing && video.paused) void video.play().catch(() => undefined);
+      if (!playing && !video.paused) video.pause();
+    }
+  }, []);
 
   // 跳过片段按剧名记忆：换集不变，换源到同名资源也能命中。
   // 标题缺失（直连链接）时退回 source:vodId，至少保证本源本片可用。
@@ -344,7 +369,11 @@ function WatchContent() {
                   autoSkipSegments={store.autoSkipSegments}
                   pendingStart={pendingStart}
                   onPendingStart={setPendingStart}
-                  onPlayerApi={(api) => { playerApiRef.current = api; }}
+                  onPlayerApi={(api) => {
+                    playerApiRef.current = api;
+                    const v = document.querySelector('video');
+                    partyVideoRef.current = v instanceof HTMLVideoElement ? v : null;
+                  }}
                   onRecordSegment={handleRecordSegment}
                   episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
                   nextUrl={currentIndex + 1 < episodes.length ? episodes[currentIndex + 1] : undefined}
@@ -486,6 +515,18 @@ function WatchContent() {
               快捷键：空格 播放/暂停 · ←/→ 快退/快进 5s · ↑/↓ 音量 · F 全屏 · Alt+←/→ 切换集数
             </p>
             {isTv && <TvWatchHints />}
+
+            {/* 一起看：进度同步（默认收起，点开才创建/加入房间） */}
+            <div className="mt-3">
+              <PartyPanel
+                kind="video"
+                currentMedia={partyMedia}
+                getPosition={() => playerApiRef.current?.getCurrentTime() ?? 0}
+                isPlaying={() => !partyVideoRef.current?.paused}
+                applySync={(position, playing) => applyPartySync(position, playing)}
+                compact
+              />
+            </div>
           </aside>
         </div>
       </main>

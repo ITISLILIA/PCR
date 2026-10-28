@@ -19,6 +19,7 @@ import { MusicPlayerBar } from '@/components/music-player-bar';
 import { MusicFullscreen } from '@/components/music-fullscreen';
 import { MusicStage } from '@/components/music-stage';
 import { MusicTrackRow } from '@/components/music-track-row';
+import { PartyPanel } from '@/components/party-panel';
 import dynamic from 'next/dynamic';
 // TV 大屏舞台按需加载：只在电视视口下渲染，普通浏览器不下载这块 chunk
 const TvMusicStage = dynamic(() => import('@/components/tv-music-stage').then((mod) => mod.TvMusicStage), {
@@ -546,6 +547,39 @@ function MusicPageContent() {
 
         <SiteFooter />
       </main>
+
+      {/* 一起听：进度同步（music 模式），挂在播放条上方以免遮挡控制栏 */}
+      <div className="mx-auto w-full max-w-7xl px-4 pb-2">
+        <PartyPanel
+          kind="music"
+          currentMedia={() => {
+            const track = useMusicPlayer.getState().track;
+            if (!track) return null;
+            return {
+              kind: 'music',
+              title: track.name + (track.artist?.length ? ' - ' + track.artist[0] : ''),
+              mediaId: `${track.sourceKey || track.source}:${track.id}`,
+              duration: track.duration || 0,
+            };
+          }}
+          getPosition={() => useMusicPlayer.getState().currentTime}
+          isPlaying={() => useMusicPlayer.getState().playing}
+          applySync={(position, playing, media) => {
+            const st = useMusicPlayer.getState();
+            const current = st.track;
+            const targetId = media ? `${media.kind}:${media.mediaId}` : '';
+            const currentId = current ? `music:${current.sourceKey || current.source}:${current.id}` : '';
+            if (targetId && currentId && targetId !== currentId) {
+              // 切歌：指令里带了新媒体信息就直接在音乐库里找同名同 id 的曲目播放
+              // 简化：只 seek；跨曲同步需要两端都认识该曲，留给调用方通过 playTrack 链路接上
+              return;
+            }
+            actions.seek(position);
+            if (playing !== st.playing) actions.toggle();
+          }}
+          compact
+        />
+      </div>
 
       <MusicPlayerBar />
       <MusicFullscreen />
