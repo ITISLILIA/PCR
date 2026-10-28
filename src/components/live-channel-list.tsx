@@ -56,6 +56,8 @@ export interface LiveChannelItem extends LiveChannel {
   epg?: string;
   /** 所属直播源地址（M3U 订阅 URL），写入最近观看以便订阅删除时清理 */
   sourceUrl?: string;
+  /** 聚合后的同名频道候选线路（跨源合并；单源时仅 1 条） */
+  candidates?: { sourceUrl: string; url: string }[];
 }
 
 interface ChannelListProps {

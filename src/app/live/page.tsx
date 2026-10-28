@@ -21,6 +21,8 @@ import { LiveEpgPanel } from '@/components/live-epg-panel';
 import { Spinner } from '@/components/states';
 import { useAuth } from '@/components/auth';
 import { allLiveSources, useAppStore } from '@/lib/store';
+import { aggregateLiveChannels } from '@/lib/live-aggregate';
+import type { LiveChannel } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { SmartImage } from '@/components/smart-image';
 
@@ -78,20 +80,28 @@ function LiveContent() {
   });
 
   const { channels, groups, failedCount } = useMemo(() => {
-    const list: LiveChannelItem[] = [];
-    const seen = new Set<string>();
+    const okSources: { url: string; epg?: string; channels: LiveChannel[] }[] = [];
     let failed = 0;
     for (const { source, result } of playlistsQuery.data ?? []) {
       if (result.status !== 'fulfilled') {
         failed++;
         continue;
       }
-      for (const c of result.value.channels) {
-        if (seen.has(c.url)) continue;
-        seen.add(c.url);
-        list.push({ ...c, epg: source.epg, sourceUrl: source.url });
-      }
+      okSources.push({ url: source.url, epg: source.epg, channels: result.value.channels });
     }
+    // 同名频道跨源合并：一条频道多线路候选，默认取首选线路
+    const merged = aggregateLiveChannels(okSources);
+    const list: LiveChannelItem[] = merged.map((ch) => ({
+      id: ch.id,
+      name: ch.name,
+      url: ch.url,
+      logo: ch.logo,
+      group: ch.group,
+      tvgId: ch.tvgId,
+      epg: ch.epg,
+      sourceUrl: ch.candidates[0]?.sourceUrl,
+      candidates: ch.candidates,
+    }));
     const groups = [...new Set(list.map((c) => c.group).filter((g): g is string => Boolean(g)))].sort(
       (a, b) => a.localeCompare(b, 'zh')
     );
@@ -121,6 +131,7 @@ function LiveContent() {
     currentChannelRef.current = currentChannel;
   }, [currentChannel]);
 
+
   const selectChannel = useCallback(
     (c: LiveChannelItem) => {
       const cur = currentChannelRef.current;
@@ -142,6 +153,45 @@ function LiveContent() {
     },
     [router]
   );
+
+  // —— 跨源自动选优：当前线路测活失败时，自动切到同频道下一条可用线路 ——
+  const failoverTriedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const ch = currentChannel;
+    if (!ch || (ch.candidates?.length ?? 0) < 2) return;
+    if (failoverTriedRef.current.has(ch.url)) return; // 该线路已尝试过，避免循环切换
+    let alive = true;
+    const timer = setTimeout(async () => {
+      try {
+        const urls = ch.candidates!.map((c) => c.url);
+        const res = await fetch('/api/live/probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ urls }),
+        });
+        if (!res.ok || !alive) return;
+        const data = (await res.json()) as { results?: { url: string; ok: boolean; ms?: number }[] };
+        const okList = (data.results || []).filter((r) => r.ok).sort((a, b) => (a.ms ?? 9e9) - (b.ms ?? 9e9));
+        if (okList.length > 0 && okList[0].url !== ch.url && alive) {
+          // 当前线路不可用（或不是最快的可用线路且当前线路失败）→ 自动切换
+          const currentDead = !okList.some((r) => r.url === ch.url);
+          if (currentDead) {
+            failoverTriedRef.current.add(ch.url);
+            const best = ch.candidates!.find((c) => c.url === okList[0].url);
+            if (best) {
+              selectChannel({ ...ch, url: best.url, sourceUrl: best.sourceUrl });
+            }
+          }
+        }
+      } catch {
+        /* 测活失败静默忽略 */
+      }
+    }, 2500);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [currentChannel, selectChannel]);
 
   const handleFilteredChange = useCallback((list: LiveChannelItem[]) => {
     filteredRef.current = list;
@@ -376,6 +426,38 @@ function LiveContent() {
                   </button>
                 </div>
               </div>
+            )}
+
+            {/* 跨源线路切换：同名频道多候选时可手选 */}
+            {(currentChannel?.candidates?.length ?? 0) > 1 && (
+              <section className="bg-surface-raised border border-line rounded-lg p-3 mt-3">
+                <h2 className="text-sm font-semibold text-content mb-2.5">
+                  线路
+                  <span className="ml-1.5 text-xs font-normal text-content-secondary">
+                    {currentChannel!.candidates!.length} 条（同名频道跨源聚合）
+                  </span>
+                </h2>
+                <div className="flex flex-wrap gap-2">
+                  {currentChannel!.candidates!.map((cand: { sourceUrl: string; url: string }, i: number) => {
+                    const active = cand.url === currentUrl;
+                    return (
+                      <button
+                        key={cand.url}
+                        onClick={() => selectChannel({ ...currentChannel!, url: cand.url, sourceUrl: cand.sourceUrl })}
+                        className={cn(
+                          'px-2.5 py-1 rounded-md text-xs border transition-colors',
+                          active
+                            ? 'border-accent text-accent bg-accent/10'
+                            : 'border-line text-content-secondary hover:text-content hover:bg-hover'
+                        )}
+                        title={cand.url}
+                      >
+                        线路 {i + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
             )}
 
             {/* 节目单 */}

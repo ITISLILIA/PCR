@@ -32,7 +32,8 @@ describe('.env.example 预置源配置', () => {
     delete process.env.DEFAULT_SOURCES;
     expect(list.length).toBeGreaterThanOrEqual(10);
     for (const s of list) {
-      expect(s.url).toMatch(/^https?:\/\//);
+      // flymusics:* 是小北加密源的伪 URL（detail 通道专用解密，见 /api/detail）
+      expect(s.url).toMatch(/^(https?:\/\/|flymusics:(main|backup)$)/);
       expect(s.name.length).toBeGreaterThan(0);
     }
   });
