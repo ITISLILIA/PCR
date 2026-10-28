@@ -52,6 +52,7 @@ import {
   type MusicPlaylistEntry,
 } from '@/lib/db';
 import type { MusicChart, MusicTrack } from '@/lib/types';
+import { parseShareLink } from '@/lib/music/share-link';
 import { PlayIcon, PlusCircleIcon, SearchIcon, TrashIcon } from '@/components/music-icons';
 import './music-stage.css';
 
@@ -598,7 +599,40 @@ function PlaylistPanel({
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
+  const [shareUrl, setShareUrl] = useState('');
+  const [importing, setImporting] = useState(false);
   const { toast } = useToast();
+
+  // 从分享链接导入歌单：解析链接 → detail 拉曲目 → 建本地歌单
+  const importFromLink = async () => {
+    const parsed = parseShareLink(shareUrl);
+    if (!parsed) {
+      toast('识别不出音乐链接，请粘贴网易云 / QQ 音乐的分享链接', 'error');
+      return;
+    }
+    if (parsed.isShortLink || !parsed.id) {
+      toast('这是短链接，暂只支持直接的歌单 / 用户主页链接', 'info');
+      return;
+    }
+    setImporting(true);
+    try {
+      const res = await musicApi.detail({ type: 'playlist', id: parsed.id, source: parsed.platform });
+      const tracks = res.playlistTracks ?? [];
+      const plName = res.playlist?.name || '导入的歌单';
+      if (tracks.length === 0) {
+        toast('歌单里没有可导入的曲目', 'info');
+        return;
+      }
+      await createMusicPlaylist(plName, { tracks });
+      setShareUrl('');
+      await onChanged();
+      toast('已导入「' + plName + '」' + tracks.length + ' 首', 'success');
+    } catch {
+      toast('导入失败，请检查链接', 'error');
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const create = async () => {
     const name = newName.trim();
@@ -629,18 +663,48 @@ function PlaylistPanel({
     </div>
   );
 
+  // 从分享链接导入歌单（网易云 / QQ 音乐）
+  const importRow = (
+    <div className="flex gap-2">
+      <input
+        className="input flex-1 h-9"
+        placeholder="粘贴网易云 / QQ 音乐分享链接导入歌单"
+        value={shareUrl}
+        aria-label="分享链接"
+        data-tv-focusable
+        onChange={(e) => setShareUrl(e.target.value)}
+      />
+      <button
+        type="button"
+        className="btn-ghost btn-sm"
+        disabled={importing || !shareUrl.trim()}
+        onClick={() => void importFromLink()}
+        data-tv-focusable
+      >
+        {importing ? '导入中…' : '导入'}
+      </button>
+    </div>
+  );
+
+  const actionRows = (
+    <div className="space-y-2">
+      {createRow}
+      {importRow}
+    </div>
+  );
+
   if (playlists.length === 0) {
     return (
       <div className="space-y-3">
-        {createRow}
-        <EmptyState icon="plus" title="还没有歌单" description="在歌曲的更多菜单里选择「加入歌单」即可开始收集" />
+        {actionRows}
+        <EmptyState icon="plus" title="还没有歌单" description="在歌曲的更多菜单里选择「加入歌单」，或粘贴分享链接导入" />
       </div>
     );
   }
 
   return (
     <div className="space-y-3">
-      {createRow}
+      {actionRows}
       {playlists.map((pl) => (
         <div key={pl.id} className="card p-3">
           <div className="flex items-center gap-2">
