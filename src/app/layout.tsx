@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { Providers } from '@/components/providers';
 import { TvFocusRoot } from '@/components/tv-focus-root';
+import { TvDeviceLinkReceiver } from '@/components/tv-device-link-receiver';
 
 export const metadata: Metadata = {
   title: {
@@ -52,6 +53,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <Providers>
           {/* Android TV 焦点层：只在电视环境激活（壳注入 __SHELL_PLATFORM__='androidtv'），浏览器/手机端渲染为 null */}
           <TvFocusRoot />
+          {/* 设备互连接收端：只在电视环境（或 ?receiver=1）激活，其余渲染 null */}
+          <TvDeviceLinkReceiver />
           {children}
         </Providers>
       </body>
