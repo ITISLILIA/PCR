@@ -12,3 +12,5 @@ vitest-results.json
 .zcode/
 .codebuddy/
 generated-images/
+# 小北源本地索引（构建产物，13MB，不进 git；打包脚本从 standalone/data 带入）
+/data/
