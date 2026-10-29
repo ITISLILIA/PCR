@@ -12,12 +12,14 @@
  * 点击跳转（seek）、双语（原文主层+译文次层）、字号调节、偏移校准、来源显示。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import {
   effectivePosition,
   findActiveLine,
   findActiveWord,
+  isCreditLine,
+  lineProgress,
   parseSyncedLyric,
   type LyricSyncMode,
   type SyncedLine,
@@ -33,6 +35,9 @@ const SIZE_CLASS: Record<LyricSize, string> = {
 
 /** 手动滚动后的跟随静默期（ms） */
 const FOLLOW_PAUSE_MS = 4000;
+
+/** SSR 安全的 useLayoutEffect：入场动画必须在首帧前重启，否则会闪一下终态 */
+const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 /**
  * 长歌词窗口化阈值：行数超过它时只渲染 active 附近 ±LYRIC_WINDOW 行，
@@ -105,6 +110,10 @@ export function MusicLyricView({
   const activeWordIndex = mode === 'word' ? findActiveWord(activeLine, effPosition) : -1;
   const segment = activeLine?.segment ?? 'verse';
 
+  // 曝光式逐行推进（仅逐行模式使用）：严格按真实播放位置推进，绝不按固定时长跑马灯
+  const progress = mode === 'line' ? lineProgress(activeLine, effPosition) : 0;
+  const pulseKey = activeLine ? activeLine.time + ':' + active : 'none';
+
   const listRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef<HTMLParagraphElement>(null);
   const [followPaused, setFollowPaused] = useState(false);
@@ -141,6 +150,30 @@ export function MusicLyricView({
     const target = el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2;
     box.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
   }, [active, followPaused]);
+
+  /**
+   * 「换句就重放入场动画」：手动重启 CSS 动画。
+   * 直接改 DOM class，不进 React 状态树 —— position 每帧更新不应触发整列表重渲染。
+   * 做法：拿掉 class → 强制 reflow → 放回 class；同时把上一句残留的 class 清掉，
+   * 否则旧行会永久停在动画终态（覆盖掉它本该有的 distance 弱化样式）。
+   */
+  const enteredRef = useRef<HTMLElement | null>(null);
+
+  useIsomorphicLayoutEffect(() => {
+    const el = activeRef.current;
+    const prev = enteredRef.current;
+    if (prev && prev !== el && prev.classList.contains('ms-lyric-line--enter')) {
+      prev.classList.remove('ms-lyric-line--enter');
+    }
+    if (!el) {
+      enteredRef.current = null;
+      return;
+    }
+    enteredRef.current = el;
+    el.classList.remove('ms-lyric-line--enter');
+    void el.offsetWidth; // 强制 reflow，否则同一帧内移除+添加不会重启动画
+    el.classList.add('ms-lyric-line--enter');
+  }, [pulseKey]);
 
   if (loading) {
     return (
@@ -197,7 +230,10 @@ export function MusicLyricView({
               data-active={isActive ? 'true' : undefined}
               data-distance={distAttr}
               data-mode={mode}
+              data-segment={isActive ? line.segment : undefined}
+              data-credit={cinema && isCreditLine(line.text) ? 'true' : undefined}
               data-clickable={canSeek ? 'true' : undefined}
+              style={isActive && mode === 'line' ? ({ ['--ms-progress' as string]: String(progress) } as CSSProperties) : undefined}
               onClick={() => {
                 if (onSeek && canSeek) onSeek(line.time);
               }}

@@ -404,6 +404,10 @@ export function MusicFullscreen() {
           />
         ))}
       </div>
+      <div className="ms-im-rings" aria-hidden="true">
+        <span className="ms-im-rings__field" />
+        <span className="ms-im-rings__core" />
+      </div>
       <div className="ms-im-depth" />
 
       {/* 入场：封面扩展融入背景 */}

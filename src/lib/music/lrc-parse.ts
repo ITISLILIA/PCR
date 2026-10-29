@@ -39,6 +39,26 @@ const TIME_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 const META_TAG = /^\[([a-zA-Z#]+):(.*)\]$/;
 const WORD_TAG = /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g;
 
+/**
+ * 制作人名单行：网易云/QQ 音乐常把「作词 : 江辰」这类署名当成带时间标签的歌词行
+ * 塞进 LRC 开头（[00:00.00]作词 : 江辰）。它们不是歌词，混进歌词流会让
+ * 沉浸模式第一屏显示一串署名。只认「署名关键词 + 冒号」这一种明确形态，
+ * 避免误杀真正的歌词（「作曲」出现在句子里但没有冒号分隔时不命中）。
+ */
+/**
+ * 判断一行歌词文本是不是「作词 : xxx」这类制作署名。
+ * 解析器本身保持忠实（不丢数据，避免破坏时间轴与既有解析约定），
+ * 由展示层决定要不要渲染——沉浸模式里署名会占掉第一屏，应当隐藏。
+ */
+export function isCreditLine(text: string): boolean {
+  return CREDIT_LINE.test(text);
+}
+
+const CREDIT_LINE = new RegExp(
+  '^(作词|作曲|编曲|制作人|监制|出品|发行人|发行|混音|母带|录音|配唱|和声|吉他|贝斯|鼓|键盘|弦乐|词|曲|OP|SP|文案|统筹|企划|策划)\\s*[:：]',
+  'i'
+);
+
 /** 把 `mm:ss.xxx` 转成秒；毫秒位按位数补零（`12.3` = 300ms） */
 function toSeconds(min: string, sec: string, frac?: string): number {
   const m = parseInt(min, 10);

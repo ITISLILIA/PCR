@@ -137,6 +137,9 @@
 /* ===== 歌词排版 ===== */
 .ms-lyric {
   position: relative;
+  /* 光场 ::before 会横向撑开内容宽度（实测 scrollWidth 2213 vs clientWidth 1302）。
+     裁掉横向溢出，杜绝横向滚动与"歌词偏到一边"的观感。 */
+  overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
   scroll-behavior: smooth;
@@ -175,6 +178,105 @@
 .ms-word { display: inline; color: rgb(var(--ms-soft-white) / 0.5); transition: color 140ms var(--ms-ease); }
 .ms-word[data-sung="true"] { color: rgb(var(--ms-soft-white)); }
 .ms-word[data-current="true"] { color: rgb(var(--ms-champagne)); }
+
+/* ===== 歌词动态引擎（SONORA）：入场 / 光场 / 逐字推进 / 副歌加权 =====
+ * 一切动画都由真实播放位置驱动，绝不做无时间轴的装饰性闪烁。
+ */
+
+/* 当前行入场：换句即重放（.ms-lyric-line--enter 由组件在换句时手动重新挂载） */
+.ms-lyric-line--enter { animation: ms-lyric-enter 460ms var(--ms-ease) both; }
+
+@keyframes ms-lyric-enter {
+  from { opacity: 0; transform: translate3d(0, 0.9em, 0) scale(0.965); filter: blur(3px); }
+  60% { opacity: 1; }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0); }
+}
+
+/* 环状光场：贴着当前行的紫色辉光（副歌更亮），interlude 自动减弱 */
+.ms-lyric-line[data-active='true']::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  left: 50%;
+  top: 50%;
+  width: max(200%, 22rem);
+  height: 320%;
+  transform: translate3d(-50%, -50%, 0);
+  pointer-events: none;
+  border-radius: 50%;
+  /* 宽度只占满当前行：原来 max(240%, 34rem) 会把滚动容器的 scrollWidth 撑到 2213px
+     （clientWidth 仅 1302px），横向溢出就是这么来的。柔光的扩散交给 blur()——
+     filter 不产生可滚动溢出，视觉上一样有外溢的光。
+     inset 负数让光斑往上下越界一点，避免上下被行高裁成一条硬边。 */
+  width: 100%;
+  background: radial-gradient(
+    circle at center,
+    rgb(var(--ms-amb-1) / 0.55) 0%,
+    rgb(var(--ms-amb-1) / 0.26) 34%,
+    rgb(var(--ms-amb-2) / 0.14) 58%,
+    transparent 74%
+  );
+  filter: blur(30px);
+  opacity: 0;
+  transition: opacity var(--ms-dur-stage) var(--ms-ease);
+}
+
+.ms-lyric-line[data-active='true'][data-segment='verse']::before { opacity: 0.42; }
+.ms-lyric-line[data-active='true'][data-segment='chorus']::before { opacity: 0.72; }
+.ms-lyric-line[data-active='true'][data-segment='interlude']::before { opacity: 0.16; }
+
+/* 副歌加权：稍微更亮 + 极轻微上浮，不做弹跳 */
+.ms-lyric-line[data-active='true'][data-segment='chorus'] {
+  color: rgb(var(--ms-soft-white));
+  letter-spacing: 0.012em;
+  text-shadow: 0 0 26px rgb(var(--ms-amb-1) / 0.5), 0 2px 16px rgb(0 0 0 / 0.45);
+}
+
+/* 逐字推进：正在唱的字放大发光（严格按 Enhanced LRC 字级时间戳） */
+.ms-word {
+  display: inline-block;
+  white-space: pre;
+  transform-origin: 50% 60%;
+  transition: color 180ms var(--ms-ease), transform 220ms var(--ms-ease),
+    text-shadow 220ms var(--ms-ease);
+}
+
+.ms-word[data-current='true'] {
+  color: rgb(var(--ms-champagne));
+  transform: translate3d(0, -0.045em, 0) scale(1.075);
+  text-shadow: 0 0 18px rgb(var(--ms-champagne) / 0.42);
+}
+
+.ms-word[data-sung='true'] { color: rgb(var(--ms-soft-white)); }
+
+/* 逐行模式：曝光式推进 —— --ms-progress 由真实播放位置算出，绝不按固定时长跑 */
+.ms-lyric-line[data-mode='line'][data-active='true'] {
+  /* 已唱段保持高亮，唱点用香槟金过渡带，未唱段从 0.32 提到 0.55：
+     0.32 会让未唱的半句几乎读不出来（实测暗到接近不可见）。 */
+  background-image: linear-gradient(
+    100deg,
+    rgb(var(--ms-soft-white) / 0.92) 0%,
+    rgb(var(--ms-soft-white) / 0.92) calc(var(--ms-progress, 0) * 100% - 8%),
+    rgb(var(--ms-champagne) / 0.98) calc(var(--ms-progress, 0) * 100%),
+    rgb(var(--ms-soft-white) / 0.9) calc(var(--ms-progress, 0) * 100% + 9%),
+    rgb(var(--ms-soft-white) / 0.55) calc(var(--ms-progress, 0) * 100% + 26%),
+    rgb(var(--ms-soft-white) / 0.55) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* 沉浸模式：光场更大更柔、字重更高 */
+.ms-lyric--cinema .ms-lyric-line[data-active='true']::before {
+  width: 100%;
+  height: 420%;
+  filter: blur(44px);
+}
+
+.ms-lyric--cinema .ms-lyric-line[data-active='true'][data-segment='chorus']::before { opacity: 0.85; }
+.ms-lyric--cinema .ms-lyric-line[data-active='true'][data-segment='verse']::before { opacity: 0.5; }
+
 .ms-lyric-line[data-mode="word"][data-active="true"] { color: inherit; }
 
 .ms-lyric-trans {
@@ -321,8 +423,21 @@
   inset: 0;
   z-index: 4;
   pointer-events: none;
-  background: radial-gradient(90% 60% at 50% 8%, rgb(var(--ms-soft-white) / 0.07), transparent 62%);
+  /* 固定柔焦光斑：紫红 + 暖橙，不依赖封面取色。
+     之前的背景层全靠 --ms-amb-*（来自封面且低饱和），封面偏暗时整屏近乎纯黑，
+     缺少 SONORA 那种"背景有呼吸感的光"。这两颗固定色斑负责兜底氛围。 */
+  background:
+    radial-gradient(46% 40% at 10% -8%, rgb(79 18 106 / 0.46), transparent 68%),
+    radial-gradient(44% 40% at 58% 4%, rgb(208 90 22 / 0.24), transparent 70%),
+    radial-gradient(52% 44% at 88% 78%, rgb(46 26 96 / 0.34), transparent 72%),
+    radial-gradient(90% 60% at 50% 8%, rgb(var(--ms-soft-white) / 0.07), transparent 62%);
   mix-blend-mode: screen;
+  animation: ms-glowfield-drift 26s ease-in-out infinite alternate;
+}
+
+@keyframes ms-glowfield-drift {
+  from { transform: translate3d(0, 0, 0) scale(1); opacity: 0.86; }
+  to { transform: translate3d(-1.4%, 1.1%, 0) scale(1.06); opacity: 1; }
 }
 
 .ms-im-aura {
@@ -345,6 +460,71 @@
   opacity: 0.62;
 }
 
+/* SONORA 同心环纹光场：整块舞台的"声源"焦点。
+ * 宽屏放在右侧留白处（歌词已左置），窄屏居中偏上当背景。
+ * 呼吸是缓慢的环境层，不声称由音频驱动——真正的频谱在 .ms-im-canvas。 */
+.ms-im-rings {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  width: min(46vw, 34rem);
+  aspect-ratio: 1 / 1;
+  right: 4%;
+  top: 50%;
+  transform: translate3d(0, -50%, 0);
+  opacity: 0.85;
+}
+
+.ms-im-rings__field {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    repeating-radial-gradient(
+      circle at 50% 50%,
+      rgb(var(--ms-soft-white) / 0.13) 0 1px,
+      transparent 1px 2.9%
+    ),
+    radial-gradient(circle at 50% 50%, rgb(184 163 243 / 0.16) 0%, rgb(104 82 165 / 0.1) 46%, transparent 72%);
+  mask-image: radial-gradient(circle at 50% 50%, rgb(0 0 0) 26%, rgb(0 0 0 / 0.55) 58%, transparent 78%);
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, rgb(0 0 0) 26%, rgb(0 0 0 / 0.55) 58%, transparent 78%);
+  animation: ms-rings-breathe 14s ease-in-out infinite alternate;
+}
+
+.ms-im-rings__core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3.4rem;
+  height: 3.4rem;
+  margin: -1.7rem 0 0 -1.7rem;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(255 233 176) 0%, rgb(211 181 111) 58%, rgb(107 82 124) 100%);
+  box-shadow: 0 0 42px rgb(var(--ms-champagne) / 0.34), 0 0 90px rgb(139 121 232 / 0.22);
+  animation: ms-rings-core 14s ease-in-out infinite alternate;
+}
+
+@keyframes ms-rings-breathe {
+  from { transform: scale(0.985); opacity: 0.72; }
+  to { transform: scale(1.035); opacity: 0.95; }
+}
+
+@keyframes ms-rings-core {
+  from { transform: scale(0.96); }
+  to { transform: scale(1.05); }
+}
+
+/* 窄屏：环纹移到上半部当背景，别和居中歌词抢地方 */
+@media (max-width: 899px) {
+  .ms-im-rings {
+    width: min(78vw, 22rem);
+    right: 50%;
+    top: 30%;
+    transform: translate3d(50%, -50%, 0);
+    opacity: 0.42;
+  }
+}
+
 .ms-im-body {
   position: relative;
   z-index: 10;
@@ -363,13 +543,33 @@
   padding-bottom: 6vh;
 }
 
+/* 宽屏构图：歌词靠左六成，右侧留白交给光场（对标 SONORA 的 Row(flex 6 歌词 / flex 5 空白)）。
+   只在够宽的屏上生效，手机竖屏仍保持居中，避免字被挤成窄条。 */
+@media (min-width: 900px) {
+  .ms-im-lyric {
+    justify-content: flex-start;
+    padding-left: clamp(2.5rem, 7vw, 6.5rem);
+    padding-right: clamp(2rem, 6vw, 5rem);
+  }
+  .ms-lyric--cinema { max-width: 62%; }
+  .ms-lyric--cinema .ms-lyric-line { text-align: left; }
+}
+
 .ms-lyric--cinema { width: 100%; max-height: 100%; scroll-behavior: smooth; }
+
+/* 沉浸模式不要滚动条：它会在画面正中拉出一条竖直灰条，非常出戏。 */
+.ms-lyric--cinema { scrollbar-width: none; -ms-overflow-style: none; }
+.ms-lyric--cinema::-webkit-scrollbar { width: 0; height: 0; display: none; }
 
 .ms-lyric--cinema .ms-lyric-line {
   padding: 0.5rem;
   font-size: clamp(1.05rem, 2.6vw, 1.9rem);
   line-height: 1.62;
-  transition: color var(--ms-dur-panel) var(--ms-ease), opacity var(--ms-dur-panel) var(--ms-ease), filter var(--ms-dur-stage) var(--ms-ease), transform var(--ms-dur-stage) var(--ms-ease), font-size var(--ms-dur-stage) var(--ms-ease);
+  /* 注意：font-size 绝不能进 transition。新行首次成为 active 时浏览器先按基础规则算 30.4px，
+     下一帧才变成 43.2px；一旦 font-size 带 620ms 过渡，就会把这次跳档做成补间，
+     叠加入场动画 scale(0.965) 后，观感就是"每次换句整句先缩一下再涨回来"（已实测复现约 1s）。
+     字号必须是瞬间跳档。 */
+  transition: color var(--ms-dur-panel) var(--ms-ease), opacity var(--ms-dur-panel) var(--ms-ease), filter var(--ms-dur-stage) var(--ms-ease), transform var(--ms-dur-stage) var(--ms-ease);
 }
 
 .ms-lyric--cinema .ms-lyric-line[data-active="true"] {
@@ -388,6 +588,28 @@
   filter: blur(0.8px);
   transition-duration: 900ms;
 }
+
+/* 沉浸模式的入场：只做上浮 + 清晰化 + 淡入，不做缩放。
+   缩放会和字号跳档叠在一起，被眼睛读成"字变小了又弹回来"。 */
+.ms-lyric--cinema .ms-lyric-line--enter { animation: ms-lyric-enter-cinema 460ms var(--ms-ease) both; }
+
+@keyframes ms-lyric-enter-cinema {
+  from { opacity: 0; transform: translate3d(0, 0.35em, 0); filter: blur(4px); }
+  55% { opacity: 1; }
+  to { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); }
+}
+
+/* 制作署名（作词 : 江辰）：沉浸模式里它占一屏却不属于歌词。
+ * 压到很小的字号与很低的存在感，不参与光场和入场动画，避免抢走当前句的注意力。 */
+.ms-lyric--cinema .ms-lyric-line[data-credit='true'] {
+  font-size: clamp(0.72rem, 1.1vw, 0.92rem) !important;
+  opacity: 0.4;
+  letter-spacing: 0.02em;
+  filter: none;
+}
+
+.ms-lyric--cinema .ms-lyric-line[data-credit='true']::before { display: none; }
+.ms-lyric--cinema .ms-lyric-line[data-credit='true'].ms-lyric-line--enter { animation: none; }
 
 .ms-lyric--cinema .ms-lyric-line[data-distance="1"] { opacity: 0.5; filter: blur(0.3px); }
 .ms-lyric--cinema .ms-lyric-line[data-distance="2"] { opacity: 0.32; filter: blur(0.6px); }
@@ -578,6 +800,15 @@
   .ms-cover-layer--in { opacity: 1; transform: none; }
   .ms-lyric { scroll-behavior: auto; }
   .ms-lyric-line { transition-duration: 1ms !important; filter: none !important; transform: none !important; }
+  .ms-lyric-line--enter { animation: none !important; }
+  .ms-lyric-line[data-active='true']::before { opacity: 0 !important; }
+  .ms-word { transform: none !important; text-shadow: none !important; }
+  .ms-lyric-line[data-mode='line'][data-active='true'] {
+    background-image: none !important;
+    -webkit-background-clip: border-box !important;
+    background-clip: border-box !important;
+    color: rgb(var(--ms-soft-white)) !important;
+  }
 }
 
 /* 长歌词窗口化的占位行：无内容，只撑高度 */
