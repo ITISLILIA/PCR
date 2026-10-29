@@ -19,23 +19,43 @@ import type {
 } from '@/lib/types';
 
 /**
- * 音源目录：这里刻意复制「网易云 / Joox / 酷我」三条元数据，而**不从** src/lib/music/sources.ts 引入。
+ * 音源目录：这里刻意复制「网易云 / Joox / 酷我 / 落雪」四条元数据，而**不从** src/lib/music/sources.ts 引入。
  * 原因：sources.ts 依赖 fetch-utils → ssrf（node:dns/promises），把服务端模块拉进客户端
  * 组件会让 webpack 报 UnhandledSchemeError。UI 只关心展示名与 key，重复这几行更安全。
  */
-export type ClientMusicSourceKey = 'netease' | 'joox' | 'kuwo';
+export type ClientMusicSourceKey = 'netease' | 'joox' | 'kuwo' | 'luoxue';
 
-export const CLIENT_MUSIC_SOURCES: readonly { key: ClientMusicSourceKey; name: string }[] = [
-  { key: 'netease', name: '网易云' },
-  { key: 'joox', name: 'Joox' },
-  { key: 'kuwo', name: '酷我' },
+/** charts：该音源是否有榜单（决定首屏默认落在「排行榜」还是「搜索」Tab） */
+export const CLIENT_MUSIC_SOURCES: readonly { key: ClientMusicSourceKey; name: string; charts: boolean }[] = [
+  { key: 'netease', name: '网易云', charts: true },
+  { key: 'joox', name: 'Joox', charts: false },
+  { key: 'kuwo', name: '酷我', charts: false },
+  { key: 'luoxue', name: '落雪', charts: false },
 ] as const;
+
+/** 该音源是否有榜单（与服务端 listMusicCharts 的判定保持一致） */
+export function clientSourceHasCharts(key: string | null | undefined): boolean {
+  const k = normalizeClientSourceKey(key);
+  return CLIENT_MUSIC_SOURCES.find((s) => s.key === k)?.charts === true;
+}
+
+/**
+ * 默认音源 = 酷我（kuwo）。
+ *
+ * 为什么不是网易云：gdstudio 聚合通道 + music.163.com 在境外家宽下要么 30s 超时、
+ * 要么回反爬验证页（实测设备端搜索 8~13s 后空列表），而酷我公共部署同一网络下
+ * 搜索 5.6s / 直链 5.3s 且能出真实 mp3。默认值决定「打开就能听」，所以选可用的那个；
+ * 用户仍可在音源切换里手动选网易云。
+ */
+export const DEFAULT_CLIENT_MUSIC_SOURCE: ClientMusicSourceKey = 'kuwo';
 
 export function normalizeClientSourceKey(input: string | null | undefined): ClientMusicSourceKey {
   const v = (input || '').trim().toLowerCase();
   if (v === 'joox') return 'joox';
   if (v === 'kuwo' || v === '酷我') return 'kuwo';
-  return 'netease';
+  if (v === 'luoxue' || v === '落雪') return 'luoxue';
+  if (v === 'netease' || v === '网易云') return 'netease';
+  return DEFAULT_CLIENT_MUSIC_SOURCE;
 }
 
 export class MusicApiError extends Error {

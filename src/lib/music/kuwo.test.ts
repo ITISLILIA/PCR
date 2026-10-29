@@ -119,7 +119,7 @@ describe('kuwo 取直链与 data.code 降级', () => {
     mockedFetch.mockResolvedValueOnce(
       jsonResponse({ data: { code: 200, url: 'http://fsmobile.kugou.com/song/abc.mp3' } })
     );
-    const r = await kuwoAdapter.resolveUrl({ id: 'r-1', urlId: 'r-1', source: 'kuwo' }, 320);
+    const r = await kuwoAdapter.resolveUrl({ id: 'r-1', urlId: 'r-1', source: 'kuwo', name: '测试歌', artist: ['测试歌手'] }, 320);
     expect(r.url).toBe('http://fsmobile.kugou.com/song/abc.mp3');
     expect(r.error).toBeUndefined();
     const url = String(mockedFetch.mock.calls[0][0]);
@@ -129,21 +129,21 @@ describe('kuwo 取直链与 data.code 降级', () => {
 
   it('data.code !== 200 时降级：返回 error 而非抛错（走 server 候选回退）', async () => {
     mockedFetch.mockResolvedValueOnce(jsonResponse({ data: { code: 201, url: '', msg: '版权受限' } }));
-    const r = await kuwoAdapter.resolveUrl({ id: 'r-2', urlId: 'r-2', source: 'kuwo' }, 320);
+    const r = await kuwoAdapter.resolveUrl({ id: 'r-2', urlId: 'r-2', source: 'kuwo', name: '测试歌', artist: ['测试歌手'] }, 320);
     expect(r.url).toBeUndefined();
     expect(r.error).toBe('版权受限');
   });
 
   it('data.code === 200 但缺 url 也降级', async () => {
     mockedFetch.mockResolvedValueOnce(jsonResponse({ data: { code: 200, url: '' } }));
-    const r = await kuwoAdapter.resolveUrl({ id: 'r-3', urlId: 'r-3', source: 'kuwo' }, 320);
+    const r = await kuwoAdapter.resolveUrl({ id: 'r-3', urlId: 'r-3', source: 'kuwo', name: '测试歌', artist: ['测试歌手'] }, 320);
     expect(r.url).toBeUndefined();
     expect(r.error).toBeTruthy();
   });
 
   it('返回结构缺 data 时降级为格式异常', async () => {
     mockedFetch.mockResolvedValueOnce(jsonResponse({}));
-    const r = await kuwoAdapter.resolveUrl({ id: 'r-4', urlId: 'r-4', source: 'kuwo' }, 320);
+    const r = await kuwoAdapter.resolveUrl({ id: 'r-4', urlId: 'r-4', source: 'kuwo', name: '测试歌', artist: ['测试歌手'] }, 320);
     expect(r.url).toBeUndefined();
     expect(r.error).toContain('格式异常');
   });

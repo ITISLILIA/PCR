@@ -50,6 +50,14 @@ const LYRIC_CACHE_TTL_MS = 30 * 60 * 1000;
 const DETAIL_CACHE_TTL_MS = 10 * 60 * 1000;
 /** 直链探测超时：超过就换下一个候选，用户等不起 */
 export const PROBE_TIMEOUT_MS = 8000;
+/**
+ * 榜单拉取超时。gdstudio 的 types=playlist 一次要吐 ~480KB 原始网易云结构，
+ * 实测：机房 1.4~3.0s，家用宽带（跨太平洋）最长 15.8s。
+ * 原来写死 10s 会让正常家用网络直接吃到「音源响应超时」——这是真机上抓到的缺陷。
+ */
+export const CHART_TIMEOUT_MS = 25000;
+/** 榜单过期兜底窗口：TTL 过后 1 小时内仍可拿旧数据顶一下慢网 */
+const CHART_STALE_TTL_MS = 60 * 60 * 1000;
 /** 搜索结果硬上限（与 route 层、契约一致） */
 export const MUSIC_SEARCH_LIMIT = 50;
 
@@ -74,6 +82,22 @@ function cacheGet<T>(map: Map<string, CacheEntry<unknown>>, key: string): T | un
   const hit = map.get(key);
   if (!hit) return undefined;
   if (Date.now() > hit.expiresAt) {
+    map.delete(key);
+    return undefined;
+  }
+  return hit.value as T;
+}
+
+/**
+ * 过期兜底读：TTL 已过但数据还在时照旧返回。
+ * 用途是「慢网下宁可给 5 分钟前的榜单，也不要给用户一个『音源响应超时』」——
+ * 榜单这类数据几分钟的滞后完全无感，而错误页是硬伤。
+ * 只保留 hardTtlMs 之内的条目，超过就真的当它不存在，避免陈旧数据无限续命。
+ */
+function cacheGetStale<T>(map: Map<string, CacheEntry<unknown>>, key: string, hardTtlMs: number): T | undefined {
+  const hit = map.get(key);
+  if (!hit) return undefined;
+  if (Date.now() - hit.storedAt > hardTtlMs) {
     map.delete(key);
     return undefined;
   }
@@ -440,7 +464,11 @@ export async function fetchMusicChart(chartKey: string, limit = 50): Promise<Mus
 
   try {
     const sp = new URLSearchParams({ types: 'playlist', source: 'netease', id: key });
-    const res = await fetchUpstream(GD_API + '?' + sp.toString(), { timeoutMs: 10000 });
+    const res = await fetchUpstream(GD_API + '?' + sp.toString(), {
+      timeoutMs: CHART_TIMEOUT_MS,
+      // 慢网下次拉要十几秒，超过时限宁可再来一次也别直接放弃
+      retries: 1,
+    });
     if (!res.ok) throw new Error('上游返回 HTTP ' + res.status);
     const data = (await res.json()) as {
       playlist?: { tracks?: unknown[]; name?: string; coverImgUrl?: string; trackCount?: number };
@@ -464,6 +492,15 @@ export async function fetchMusicChart(chartKey: string, limit = 50): Promise<Mus
     if (list.length > 0) cacheSet(miscCache, cacheKey, value, LIST_CACHE_TTL_MS);
     return value;
   } catch (err) {
+    // 慢网兜底：有旧数据就先给旧的（带一句说明），别把用户堵在错误页
+    const stale = cacheGetStale<{ list: MusicTrack[]; chart: MusicChart }>(
+      miscCache,
+      cacheKey,
+      CHART_STALE_TTL_MS
+    );
+    if (stale && stale.list.length > 0) {
+      return { ...stale, error: '音源响应慢，先展示上次取到的榜单' };
+    }
     return { chart: { ...known }, list: [], error: describeMusicError(err) };
   }
 }
@@ -500,7 +537,10 @@ export async function fetchMusicDetailResponse(params: {
   if (type === 'playlist') {
     try {
       const sp = new URLSearchParams({ types: 'playlist', source, id });
-      const res = await fetchUpstream(GD_API + '?' + sp.toString(), { timeoutMs: 10000 });
+      const res = await fetchUpstream(GD_API + '?' + sp.toString(), {
+        timeoutMs: CHART_TIMEOUT_MS,
+        retries: 1,
+      });
       if (!res.ok) throw new Error('上游返回 HTTP ' + res.status);
       const data = (await res.json()) as {
         playlist?: {

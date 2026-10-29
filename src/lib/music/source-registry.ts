@@ -21,6 +21,8 @@ const NETEASE_CLOUD_BASE = GD_STUDIO_BASE;
 
 /** 酷我音乐 API 根地址（kuwoMusicApi 公共部署，http 而非 https） */
 export const KUWO_BASE = 'http://kuwo.bfmzdx.cn';
+/** 溯音 OIAPI 根地址（落雪生态聚合通道，见 sources.ts「上游实测结论」） */
+export const LUOXUE_BASE = 'https://oiapi.net/api/Kuwo';
 
 const BUILTIN_SOURCES: readonly MusicSourceConfig[] = [
   {
@@ -48,9 +50,18 @@ const BUILTIN_SOURCES: readonly MusicSourceConfig[] = [
     enabled: true,
     searchTypes: ['song'],
   },
+  {
+    // 落雪（溯音 OIAPI 酷我聚合通道，实测搜索+直链可用，无歌词）
+    key: 'luoxue',
+    name: '落雪',
+    url: LUOXUE_BASE,
+    type: 'luoxue',
+    enabled: true,
+    searchTypes: ['song'],
+  },
 ];
 
-const SOURCE_TYPES: readonly MusicSourceType[] = ['gdstudio', 'netease-cloud', 'kuwo'];
+const SOURCE_TYPES: readonly MusicSourceType[] = ['gdstudio', 'netease-cloud', 'kuwo', 'luoxue'];
 const SEARCH_TYPES: readonly MusicSearchType[] = ['song', 'album', 'artist', 'playlist'];
 
 /** 只接受 http(s)，且不能是 javascript:/data: 等危险协议 */

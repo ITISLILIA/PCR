@@ -12,9 +12,14 @@ import {
 } from './source-registry';
 
 describe('音源注册表', () => {
-  it('内置三个音源且默认 key 指向 gdstudio', () => {
+  it('内置四个音源且默认 key 指向 gdstudio', () => {
     const list = builtinMusicSources();
-    expect(list.map((s) => s.key)).toEqual(['gdstudio', 'netease-cloud', 'kuwo']);
+    expect(list.map((s) => s.key)).toEqual(['gdstudio', 'netease-cloud', 'kuwo', 'luoxue']);
+    // 落雪音源：OIAPI 端点 + 独立 type
+    const lx = list.find((s) => s.key === 'luoxue');
+    expect(lx?.url).toBe('https://oiapi.net/api/Kuwo');
+    expect(lx?.type).toBe('luoxue');
+    expect(lx?.enabled).toBe(true);
     expect(DEFAULT_MUSIC_SOURCE_KEY).toBe('gdstudio');
     expect(list[0].url).toBe(GD_STUDIO_BASE);
     expect(list[0].type).toBe('gdstudio');

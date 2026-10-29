@@ -247,7 +247,7 @@ export interface SourceListPayload {
  * - `netease-cloud`：预留的网易云直连适配器（当前同样以 gdstudio 协议实现，便于以后换源）
  * - `kuwo`：酷我音乐（kuwoMusicApi 公共部署，/kuwo/search、/kuwo/url、/kuwo/lrc 三条腿）
  */
-export type MusicSourceType = 'gdstudio' | 'netease-cloud' | 'kuwo';
+export type MusicSourceType = 'gdstudio' | 'netease-cloud' | 'kuwo' | 'luoxue';
 
 /** 音乐搜索的子类型 */
 export type MusicSearchType = 'song' | 'album' | 'artist' | 'playlist';

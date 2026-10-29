@@ -33,6 +33,7 @@ import {
   MusicApiError,
   CLIENT_MUSIC_SOURCES as MUSIC_SOURCES,
   normalizeClientSourceKey as normalizeMusicSourceKey,
+  clientSourceHasCharts,
   type ClientMusicSourceKey as MusicSourceKey,
 } from '@/lib/music/api-client';
 import { EmptyState, ErrorState, LoadingState } from '@/components/states';
@@ -116,9 +117,13 @@ function MusicPageContent() {
   const urlTab = searchParams.get('tab') || '';
 
   const [source, setSource] = useState<MusicSourceKey>(urlSource);
-  const [tab, setTab] = useState<Tab>(
-    TABS.some((t) => t.key === urlTab) ? (urlTab as Tab) : urlQuery ? 'search' : 'charts'
-  );
+  // 默认 Tab：给了 ?q= 就搜索；否则有榜单的音源进「排行榜」，无榜单（酷我/Joox）直接进「搜索」，
+  // 避免默认音源下首屏就显示「该音源暂无排行榜」这种空页。
+  const [tab, setTab] = useState<Tab>(() => {
+    if (TABS.some((t) => t.key === urlTab)) return urlTab as Tab;
+    if (urlQuery) return 'search';
+    return clientSourceHasCharts(urlSource) ? 'charts' : 'search';
+  });
   const [input, setInput] = useState(urlQuery);
   const [keyword, setKeyword] = useState(urlQuery);
 
@@ -269,6 +274,8 @@ function MusicPageContent() {
     setResults([]);
     setChartList([]);
     setSearched(false);
+    // 切到无榜单的音源时留在「排行榜」会看到空页，直接落到搜索 Tab
+    if (tab === 'charts' && !clientSourceHasCharts(next)) setTab('search');
     if (keyword) void doSearch(keyword, next);
   };
 
@@ -432,7 +439,13 @@ function MusicPageContent() {
                   {c.name}
                 </button>
               ))}
-              {charts.length === 0 && <p className="text-xs text-faint px-2 py-2">该音源暂无排行榜</p>}
+              {charts.length === 0 && (
+                <p className="text-xs text-faint px-2 py-2 leading-relaxed">
+                  该音源暂无排行榜
+                  <br />
+                  切到「网易云」可听热歌榜
+                </p>
+              )}
             </aside>
           )}
 
@@ -463,7 +476,9 @@ function MusicPageContent() {
             {tab === 'charts' && (
               <>
                 {chartLoading && <LoadingState label="榜单加载中…" />}
-                {!chartLoading && chartError && (
+                {/* 有数据就先把数据放出来：慢网下服务端会回「上次取到的榜单」+ 一句提示，
+                    这时把整页换成错误页反而更糟。错误页只在真的没数据时才占屏。 */}
+                {!chartLoading && chartError && chartList.length === 0 && (
                   <ErrorState message={chartError} onRetry={() => setChartReloadTick((v) => v + 1)} />
                 )}
                 {!chartLoading && !chartError && chartList.length === 0 && (
@@ -471,6 +486,9 @@ function MusicPageContent() {
                 )}
                 {!chartLoading && chartList.length > 0 && (
                   <>
+                    {chartError && (
+                      <p className="mb-2 text-xs text-amber-400/90">{chartError}</p>
+                    )}
                     {listHeader(
                       chartList.length,
                       (charts.find((c) => c.key === chartKey)?.name || '榜单') + ' · ' + chartList.length + ' 首'
