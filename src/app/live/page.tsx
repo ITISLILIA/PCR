@@ -22,6 +22,7 @@ import { Spinner } from '@/components/states';
 import { useAuth } from '@/components/auth';
 import { allLiveSources, useAppStore } from '@/lib/store';
 import { aggregateLiveChannels } from '@/lib/live-aggregate';
+import { cleanChannelName } from '@/lib/live/categories';
 import type { LiveChannel } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { SmartImage } from '@/components/smart-image';
@@ -79,6 +80,16 @@ function LiveContent() {
     staleTime: 10 * 60_000,
   });
 
+  // 央视频官方源（/api/live/cctv，服务端 5min 缓存）：独立于 IPTV 源拉取，
+  // 未配置任何 IPTV 源也能看央视；失败时只回退 IPTV，不阻塞页面
+  const cctvQuery = useQuery({
+    queryKey: ['liveCctv'],
+    queryFn: ({ signal }) => api.liveCctv(false, signal),
+    enabled: verified,
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+
   const { channels, groups, failedCount } = useMemo(() => {
     const okSources: { url: string; epg?: string; channels: LiveChannel[] }[] = [];
     let failed = 0;
@@ -102,11 +113,51 @@ function LiveContent() {
       sourceUrl: ch.candidates[0]?.sourceUrl,
       candidates: ch.candidates,
     }));
-    const groups = [...new Set(list.map((c) => c.group).filter((g): g is string => Boolean(g)))].sort(
-      (a, b) => a.localeCompare(b, 'zh')
-    );
-    return { channels: list, groups, failedCount: failed };
-  }, [playlistsQuery.data]);
+
+    // —— 央视频官方源合并 ——
+    // cleanName 相同的官方频道与 IPTV 频道合并为一条：官方多清晰度线路排前，
+    // IPTV 同名频道降为候选线路（官方线路测活失败时自动回退）。
+    // 版权受限（geo）/需登录（auth）或全部档位失败的官方频道不出条目，直接由 IPTV 承担。
+    const cctvChannels = (cctvQuery.data?.channels ?? []).filter((ch) => ch.qualities.length > 0);
+    const byClean = new Map<string, number>();
+    list.forEach((c, i) => {
+      const k = cleanChannelName(c.name);
+      if (!byClean.has(k)) byClean.set(k, i);
+    });
+    const replaced = new Set<number>();
+    const officialList: LiveChannelItem[] = [];
+    for (const ch of cctvChannels) {
+      const clean = cleanChannelName(ch.name);
+      const idx = byClean.get(clean);
+      const iptv = idx !== undefined && !replaced.has(idx) ? list[idx] : undefined;
+      const q0 = ch.qualities[0];
+      officialList.push({
+        id: `cctv:${ch.id}`,
+        name: ch.name,
+        url: q0.url,
+        logo: ch.logo ?? iptv?.logo,
+        group: '央视',
+        // 官方源不带节目单元数据：合并时继承 IPTV 同名频道的 tvgId/epg
+        tvgId: iptv?.tvgId,
+        epg: iptv?.epg,
+        sourceUrl: '/api/live/cctv',
+        candidates: [
+          ...ch.qualities.map((q) => ({ sourceUrl: '/api/live/cctv', url: q.url })),
+          ...(iptv?.candidates ?? []),
+        ],
+        cctvDefn: q0.defn,
+        cctvStatus: ch.status,
+        cctvQualities: ch.qualities,
+      });
+      if (idx !== undefined) replaced.add(idx);
+    }
+    const finalList = [...officialList, ...list.filter((_, i) => !replaced.has(i))];
+
+    const groups = [
+      ...new Set(finalList.map((c) => c.group).filter((g): g is string => Boolean(g))),
+    ].sort((a, b) => a.localeCompare(b, 'zh'));
+    return { channels: finalList, groups, failedCount: failed };
+  }, [playlistsQuery.data, cctvQuery.data]);
 
   // 当前频道：优先取列表内完整对象（含台标），否则由 URL 参数重建
   const currentUrl = searchParams.get('url') || '';
@@ -123,6 +174,9 @@ function LiveContent() {
       epg: searchParams.get('epg') || undefined,
     } as LiveChannelItem;
   }, [channels, currentUrl, searchParams]);
+
+  // 官方央视频可用频道数（含 IPTV 侧无源时是否显示空态的判断）
+  const cctvChannelsCount = cctvQuery.data?.channels.filter((c) => c.qualities.length > 0).length ?? 0;
 
   useEffect(() => {
     setLogoFailed(false);
@@ -286,11 +340,13 @@ function LiveContent() {
                 <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-black">
                   <span className="live-dot" />
                   <p className="text-white/60 text-sm">
-                    {sources.length === 0
+                    {sources.length === 0 && cctvChannelsCount === 0
                       ? liveEnvSources.length + liveSubscriptions.length > 0
                         ? '所有直播源均已停用，请在设置中勾选启用'
-                        : '请先在设置中添加直播源（M3U 订阅）'
-                      : playlistsQuery.isLoading
+                        : cctvQuery.isLoading
+                          ? '频道列表加载中...'
+                          : '请先在设置中添加直播源（M3U 订阅）'
+                      : playlistsQuery.isLoading || cctvQuery.isLoading
                         ? '频道列表加载中...'
                         : '从右侧选择一个频道开始观看'}
                   </p>
@@ -501,7 +557,7 @@ function LiveContent() {
               </button>
             </div>
             <div className="flex-1 min-h-0 flex flex-col">
-              {playlistsQuery.isLoading && channels.length === 0 ? (
+              {(playlistsQuery.isLoading || cctvQuery.isLoading) && channels.length === 0 ? (
                 <div className="flex-1 flex items-center justify-center">
                   <Spinner size="lg" />
                 </div>
@@ -514,13 +570,15 @@ function LiveContent() {
                   onFilteredChange={handleFilteredChange}
                 />
               )}
-              {(failedCount > 0 || sources.length === 0) && (
+              {(failedCount > 0 || sources.length === 0 || cctvQuery.isError) && (
                 <p className="text-[10px] text-faint px-3 py-1.5 border-t border-line shrink-0">
-                  {sources.length === 0
+                  {sources.length === 0 && cctvChannelsCount === 0
                     ? liveEnvSources.length + liveSubscriptions.length > 0
                       ? '所有直播源均已停用，请在设置中勾选启用'
-                      : '暂无直播源，请在设置 → 直播源中添加'
-                    : `${failedCount > 0 ? `${failedCount} 个订阅拉取失败 · ` : ''}共 ${sources.length} 个已启用源`}
+                      : cctvQuery.isError
+                        ? '央视频官方源暂不可用，请在设置 → 直播源中添加 M3U 订阅'
+                        : '暂无直播源，请在设置 → 直播源中添加'
+                    : `${failedCount > 0 ? `${failedCount} 个订阅拉取失败 · ` : ''}${cctvQuery.isError ? '央视频官方源拉取失败 · ' : ''}共 ${sources.length + (cctvQuery.isError ? 0 : 1)} 个已启用源`}
                 </p>
               )}
             </div>
@@ -528,7 +586,7 @@ function LiveContent() {
         </div>
 
         {/* 移动端呼出频道列表的悬浮按钮 */}
-        {!listOpen && channels.length > 0 && (
+        {!listOpen && (channels.length > 0 || cctvQuery.isLoading) && (
           <button
             className="fixed bottom-4 right-4 z-30 flex items-center gap-1.5 rounded-full bg-accent px-4 py-2.5 text-sm text-on-accent shadow-lg lg:hidden"
             onClick={() => setListOpen(true)}

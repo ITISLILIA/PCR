@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
+import { flyIndexAvailable, searchFlyIndex } from '@/lib/source/flymusics-index';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
 
@@ -58,14 +59,34 @@ function isTimeoutError(err: unknown): boolean {
  */
 async function searchSource(source: SourceConfig, wd: string): Promise<SourceSearchOutcome> {
   const start = Date.now();
-  // 小北源（flymusics）没有可用搜索通道（上游 proof 协议未破解），提前短路避免超时噪声
-  if (source.url.startsWith('flymusics:')) {
-    return { sourceKey: source.key, ok: false, error: '该源不支持搜索，仅支持 ID 直达', list: [], ms: 0 };
-  }
   const finish = (outcome: Omit<SourceSearchOutcome, 'ms'>): SourceSearchOutcome => ({
     ...outcome,
     ms: Date.now() - start,
   });
+  // 小北源（flymusics）：上游 search_batch proof 协议未破解，改用本地索引搜索
+  // （data/fly-index.json 由 tools/fly-index-builder.mjs 爬取；索引缺失时按不可用降级）
+  if (source.url.startsWith('flymusics:')) {
+    if (!flyIndexAvailable()) {
+      return { sourceKey: source.key, ok: false, error: '小北源索引尚未就绪，暂不可搜', list: [], ms: 0 };
+    }
+    const hits = searchFlyIndex(wd, 30);
+    return finish({
+      sourceKey: source.key,
+      ok: true,
+      list: hits.map((h) => ({
+        sourceKey: source.key,
+        sourceName: source.name,
+        vodId: h.vodId,
+        name: h.name,
+        pic: h.pic,
+        typeName: h.typeName,
+        year: h.year,
+        remarks: h.remarks,
+        sourceUrl: source.url,
+        isAdult: source.isAdult,
+      })),
+    });
+  }
 
   if (!/^https?:\/\//.test(source.url || '')) {
     return finish({ sourceKey: source.key, ok: false, list: [], error: '无效的源地址' });

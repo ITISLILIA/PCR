@@ -19,7 +19,8 @@ function parseSource(raw: string | null): SourceConfig | null {
   if (!raw) return null;
   try {
     const obj = JSON.parse(raw) as SourceConfig;
-    if (!obj || !/^https?:\/\//.test(obj.url || '')) return null;
+    // flymusics:main / flymusics:backup 是内置小北源伪地址，合法
+    if (!obj || !(obj.url === 'flymusics:main' || obj.url === 'flymusics:backup' || /^https?:\/\//.test(obj.url || ''))) return null;
     return obj;
   } catch {
     return null;
@@ -72,14 +73,24 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: '未找到播放资源' }, { status: 404 });
       }
       if (flySource === 'main') {
-        const resolvedEps: string[] = [];
-        let anyResolved = false;
-        for (const ep of flyDetail.episodePlatforms) {
-          const r = await resolveOfficialPageToM3u8(ep.url, ep.platform);
-          if (r) { resolvedEps.push(r.m3u8Url); anyResolved = true; }
-          else resolvedEps.push(ep.url);
-        }
-        flyDetail.episodes = resolvedEps;
+        // 官方解析页（bilibili 等）→ m3u8：单次可达 5~15s，多集必须并行 + 总预算，
+        // 否则 30 集番剧会串行卡满 60s 死线（实测）。超预算的集保留原始页面 url（前端可换源）。
+        const RESOLVE_BUDGET_MS = 25_000;
+        const deadline = Date.now() + RESOLVE_BUDGET_MS;
+        const resolved = await Promise.all(
+          flyDetail.episodePlatforms.map(async (ep) => {
+            const remain = deadline - Date.now();
+            if (remain <= 2_000) return ep.url; // 预算耗尽：保留原 url，不再发起新解析
+            try {
+              const r = await resolveOfficialPageToM3u8(ep.url, ep.platform);
+              return r ? r.m3u8Url : ep.url;
+            } catch {
+              return ep.url;
+            }
+          })
+        );
+        const anyResolved = resolved.some((u, i) => u !== flyDetail.episodes[i]);
+        flyDetail.episodes = resolved;
         (flyDetail as VideoDetail & { parseRequired?: boolean }).parseRequired = !anyResolved;
       }
       setCache(flyCacheKey, flyDetail, DETAIL_CACHE_TTL);

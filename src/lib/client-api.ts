@@ -1,6 +1,7 @@
 'use client';
 
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult } from './types';
+import type { CctvLiveResponse } from './live/cctv-official';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -254,6 +255,14 @@ export const api = {
     const sp = new URLSearchParams({ url });
     if (force) sp.set('force', '1');
     return request<LivePlaylistResponse>(`/api/live/playlist?${sp.toString()}`, { signal });
+  },
+
+  /** CCTV 官方（央视频）频道列表：服务端取票并缓存 5 分钟，force=1 跳过 */
+  liveCctv: (force = false, signal?: AbortSignal) => {
+    const sp = new URLSearchParams();
+    if (force) sp.set('force', '1');
+    const qs = sp.toString();
+    return request<CctvLiveResponse>(`/api/live/cctv${qs ? `?${qs}` : ''}`, { signal });
   },
 
   /** 查询某频道的节目单（服务端缓存 6h） */

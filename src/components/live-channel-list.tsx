@@ -24,6 +24,14 @@ import {
   type AliveFilter,
   type LiveSortMode,
 } from '@/lib/live-channel-filter';
+import {
+  channelSortKey,
+  classifyChannelFull,
+  defnToQuality,
+  GROUP_ORDER,
+  type ChannelGroup,
+  type QualityLabel,
+} from '@/lib/live/categories';
 import { useLiveProbe, type ProbeResult } from './use-live-probe';
 import type { LiveChannel } from '@/lib/types';
 import { EmptyState } from './states';
@@ -58,7 +66,26 @@ export interface LiveChannelItem extends LiveChannel {
   sourceUrl?: string;
   /** 聚合后的同名频道候选线路（跨源合并；单源时仅 1 条） */
   candidates?: { sourceUrl: string; url: string }[];
+  /** CCTV 官方源接口档位（uhd/fhd/shd/...），来自 /api/live/cctv */
+  cctvDefn?: string;
+  /** CCTV 官方源状态：ok=匿名可播；geo=版权地区限制；auth=需登录 */
+  cctvStatus?: 'ok' | 'geo' | 'auth';
+  /** 官方源所有清晰度线路（主 + 备） */
+  cctvQualities?: { defn: string; label: string; url: string; backupUrls: string[] }[];
 }
+
+/** 分类视图：全部 + GROUP_ORDER 里有频道的分组 */
+export type CategoryView = 'all' | ChannelGroup;
+
+/** 质量徽标样式：4K 金 / 1080P 白 / 720P 灰（SD 不显示徽标） */
+export function qualityBadgeClass(q: QualityLabel): string {
+  if (q === '4K') return 'bg-amber-400/15 text-amber-400 border-amber-400/40';
+  if (q === '1080P') return 'bg-white/10 text-white/85 border-white/25';
+  return 'bg-chip text-faint border-line';
+}
+
+/** 每个分类首屏渲染上限：超出部分点「显示更多」展开（429 频道一锅端会卡低端机） */
+export const CATEGORY_PAGE_SIZE = 100;
 
 interface ChannelListProps {
   channels: LiveChannelItem[];
@@ -163,6 +190,10 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
 
   const [view, setView] = useState<View>('all');
   const [group, setGroup] = useState<string>('');
+  /** 分类 tab（央视频道/卫视/地方/体育/影视纪实/少儿/全部），见 GROUP_ORDER */
+  const [category, setCategory] = useState<CategoryView>('all');
+  /** 每分类「显示更多」已展开的分类集合 */
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [keyword, setKeyword] = useState('');
   const debouncedKeyword = useDebouncedValue(keyword, SEARCH_DEBOUNCE_MS);
   const [sortMode, setSortMode] = useState<LiveSortMode>('default');
@@ -194,6 +225,46 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
   const recentOrder = useMemo(() => new Map(liveRecent.map((r, i) => [r.url, i] as const)), [liveRecent]);
   const normalizedKeyword = useMemo(() => normalizeForSearch(debouncedKeyword.trim()), [debouncedKeyword]);
 
+  // 分类归并：官方源频道直接用官方名/档位，IPTV 频道走 cleanChannelName + classifyChannel。
+  // 一次 memo 算好，搜索/换 tab 复用，不重复跑正则。
+  const classified = useMemo(() => {
+    const out = new Map<
+      string,
+      { cleanName: string; category: ChannelGroup; quality: QualityLabel }
+    >();
+    for (const c of channels) {
+      if (c.cctvDefn) {
+        // 官方频道：cleanName 即注册名（已是官方写法），质量取接口最高档
+        const quality = defnToQuality(c.cctvDefn);
+        out.set(c.url, { cleanName: c.name, category: '央视', quality });
+      } else {
+        const full = classifyChannelFull(c.name, c.group, c.url);
+        out.set(c.url, { cleanName: full.cleanName, category: full.group, quality: full.quality });
+      }
+    }
+    return out;
+  }, [channels]);
+
+  /** 展示用名称：IPTV 频道显示归一后的 cleanName，不再显示原始杂乱名 */
+  const displayOf = useCallback(
+    (c: LiveChannelItem): string => classified.get(c.url)?.cleanName ?? c.name,
+    [classified]
+  );
+
+  // 分类 tab 及计数（央视置顶）；「其他」无频道时不出 tab
+  const categoryTabs = useMemo(() => {
+    const counts = new Map<ChannelGroup, number>();
+    for (const c of channels) {
+      const cat = classified.get(c.url)?.category;
+      if (cat) counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    return GROUP_ORDER.filter((g) => (counts.get(g) ?? 0) > 0).map((g) => ({
+      group: g as CategoryView,
+      label: g === '纪实/影视' ? '影视纪实' : g,
+      count: counts.get(g)!,
+    }));
+  }, [channels, classified]);
+
   // 先做视图/分组/搜索/排序（不含可用性筛选）：可用性计数必须基于这份列表，
   // 否则点击筛选后 filtered 收缩，两个计数会跟着变小、与实际展示对不上
   const matched = useMemo(() => {
@@ -211,11 +282,24 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
     if (view !== 'recent' && group) {
       list = list.filter((c) => c.group === group);
     }
+    if (view !== 'recent' && category !== 'all') {
+      list = list.filter((c) => classified.get(c.url)?.category === category);
+    }
     if (normalizedKeyword) {
       list = list.filter((c) => matchesKeyword(c, normalizedKeyword));
     }
-    return sortChannels(list, sortMode, { recentOrder, probeOf: (url) => probeResults.get(url) });
-  }, [channels, favSet, liveRecent, view, group, normalizedKeyword, sortMode, recentOrder, probeResults]);
+    // 默认排序（sortMode=default）下按 cleanName 排序：CCTV 按号段、其余按名称，
+    // 让「CCTV-1/2/3…」「湖南卫视/浙江卫视…」聚在一起，不再被源里杂乱顺序打乱
+    const sorted =
+      sortMode === 'default' && view !== 'recent'
+        ? [...list].sort(
+            (a, b) =>
+              channelSortKey(displayOf(a)).localeCompare(channelSortKey(displayOf(b)), 'zh') ||
+              a.name.localeCompare(b.name, 'zh')
+          )
+        : list;
+    return sortChannels(sorted, sortMode, { recentOrder, probeOf: (url) => probeResults.get(url) });
+  }, [channels, favSet, liveRecent, view, group, category, classified, normalizedKeyword, sortMode, recentOrder, probeResults, displayOf]);
 
   const filtered = useMemo(
     () =>
@@ -224,6 +308,19 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
         : matched.filter((c) => matchesAlive(probeResults.get(c.url), aliveFilter)),
     [matched, aliveFilter, probeResults]
   );
+
+  // 分类懒加载：当前 tab 频道数超过首屏上限且未展开时截断渲染（429 频道 DOM 会卡低端机）
+  const categoryKey = category === 'all' ? 'all' : category;
+  const truncatable = category !== 'all' && view === 'all' && sortMode === 'default';
+  const expandedNow = expanded.has(categoryKey);
+  const visible =
+    truncatable && !expandedNow && filtered.length > CATEGORY_PAGE_SIZE
+      ? filtered.slice(0, CATEGORY_PAGE_SIZE)
+      : filtered;
+  const hiddenCount = filtered.length - visible.length;
+  const showMore = useCallback(() => {
+    setExpanded((prev) => new Set(prev).add(categoryKey));
+  }, [categoryKey]);
 
   // 上报筛选排序结果给页面（键盘换台用）；列表存父组件 ref，不触发父组件重渲染
   useEffect(() => {
@@ -249,12 +346,12 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
   filteredRef.current = filtered;
 
   const virtualizer = useVirtualizer({
-    count: filtered.length,
+    count: visible.length,
     getScrollElement: () => listRef.current,
     // 行高两档：带分组名的双行 / 无分组名单行（含 4px 行距），measureElement 会修正估值
-    estimateSize: (i) => (filtered[i].group ? 51 : 47),
+    estimateSize: (i) => (visible[i].group ? 51 : 47),
     overscan: 10,
-    getItemKey: (i) => filtered[i].url,
+    getItemKey: (i) => visible[i].url,
   });
 
   // 切换筛选/排序/频道时：重置键盘光标，并把当前播放频道锚定到可视区（找不到则回顶部）
@@ -267,7 +364,7 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
     const idx = filteredRef.current.findIndex((c) => c.url === currentUrl);
     if (idx >= 0) virtualizer.scrollToIndex(idx, { align: 'auto' });
     else virtualizer.scrollToOffset(0);
-  }, [view, group, sortMode, debouncedKeyword, aliveFilter, currentUrl, virtualizer]);
+  }, [view, group, category, sortMode, debouncedKeyword, aliveFilter, currentUrl, virtualizer]);
 
   const scrollToChannelRow = useCallback(
     (url: string) => {
@@ -278,21 +375,21 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
   );
 
   const onListKeyDown = (e: React.KeyboardEvent) => {
-    if (filtered.length === 0) return;
+    if (visible.length === 0) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const delta = e.key === 'ArrowDown' ? 1 : -1;
       const base = cursor === -1 ? (delta === 1 ? -1 : 0) : cursor;
-      const next = Math.min(Math.max(base + delta, 0), filtered.length - 1);
+      const next = Math.min(Math.max(base + delta, 0), visible.length - 1);
       setCursor(next);
       virtualizer.scrollToIndex(next, { align: 'auto' });
       return;
     }
-    if (e.key === 'Enter' && cursor >= 0 && cursor < filtered.length) {
+    if (e.key === 'Enter' && cursor >= 0 && cursor < visible.length) {
       // 焦点在行内按钮（收藏/删除）上时，Enter 交给按钮自身
       if ((e.target as HTMLElement).closest('button')) return;
       e.preventDefault();
-      onSelect(filtered[cursor]);
+      onSelect(visible[cursor]);
     }
   };
 
@@ -334,10 +431,10 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
           onChange={(e) => setKeyword(e.target.value)}
           onKeyDown={(e) => {
             // 搜索框内按 ↓ 进入列表光标导航
-            if (e.key === 'ArrowDown' && filtered.length > 0) {
+            if (e.key === 'ArrowDown' && visible.length > 0) {
               e.preventDefault();
               setCursor(0);
-              scrollToChannelRow(filtered[0].url);
+              scrollToChannelRow(visible[0].url);
               listRef.current?.focus();
             }
           }}
@@ -428,6 +525,43 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
         )}
       </div>
 
+      {/* 分类 tab：央视频道/卫视/地方/体育/影视纪实/少儿（无频道的分类不出现） */}
+      {view === 'all' && categoryTabs.length > 0 && (
+        <div className="px-3 pb-2 shrink-0">
+          <div className="relative">
+            <div
+              ref={chipStrip.ref}
+              onPointerDown={chipStrip.onPointerDown}
+              onClickCapture={chipStrip.onClickCapture}
+              className={cn(
+                'flex gap-1.5 overflow-x-auto scrollbar-thin pb-1 select-none',
+                chipStrip.dragging ? 'cursor-grabbing' : 'cursor-grab'
+              )}
+            >
+              <CategoryChip
+                active={category === 'all'}
+                label={`全部 ${channels.length}`}
+                onClick={() => setCategory('all')}
+              />
+              {categoryTabs.map((t) => (
+                <CategoryChip
+                  key={t.group}
+                  active={category === t.group}
+                  label={`${t.label} ${t.count}`}
+                  onClick={() => setCategory(t.group === category ? 'all' : t.group)}
+                />
+              ))}
+            </div>
+            {chipStrip.edges.left && (
+              <div className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-surface-raised to-transparent" />
+            )}
+            {chipStrip.edges.right && (
+              <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-surface-raised to-transparent" />
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 分组标签条（横向可滑动：滚轮/滚动条之外，鼠标可直接拖动） */}
       {view === 'all' && groups.length > 0 && (
         <div className="px-3 pb-2 shrink-0">
@@ -466,7 +600,7 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
         onKeyDown={onListKeyDown}
         className="flex-1 min-h-0 overflow-y-auto scrollbar-thin px-2 pb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40"
       >
-        {filtered.length === 0 ? (
+        {visible.length === 0 ? (
           <EmptyState
             variant="plain"
             className="!py-10"
@@ -500,12 +634,15 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
                 }}
               >
                 <ChannelRow
-                  channel={filtered[vi.index]}
-                  active={filtered[vi.index].url === currentUrl}
+                  channel={visible[vi.index]}
+                  displayName={displayOf(visible[vi.index])}
+                  quality={classified.get(visible[vi.index].url)?.quality}
+                  cctvStatus={visible[vi.index].cctvStatus}
+                  active={visible[vi.index].url === currentUrl}
                   cursor={cursor === vi.index}
-                  isFav={favSet.has(filtered[vi.index].url)}
-                  probe={probeResults.get(filtered[vi.index].url)}
-                  logo={filtered[vi.index].logo}
+                  isFav={favSet.has(visible[vi.index].url)}
+                  probe={probeResults.get(visible[vi.index].url)}
+                  logo={visible[vi.index].logo}
                   imageProxyMode={imageProxyMode}
                   customProxy={customImageProxy}
                   onSelect={onSelect}
@@ -513,6 +650,18 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
                 />
               </div>
             ))}
+            {/* 分类懒加载「显示更多」：虚拟列表之外的一块静态行 */}
+            {hiddenCount > 0 && (
+              <div style={{ height: 40, position: 'absolute', top: virtualizer.getTotalSize(), left: 0, width: '100%' }}>
+                <button
+                  data-tv-focusable
+                  className="w-full py-2 text-xs text-accent hover:bg-hover rounded-md transition-colors"
+                  onClick={showMore}
+                >
+                  显示更多（还有 {hiddenCount} 个频道）
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -536,8 +685,29 @@ function GroupChip({ label, active, onClick }: { label: string; active: boolean;
   );
 }
 
+/** 分类 tab 按钮（与 GroupChip 同风格） */
+function CategoryChip({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
+  return (
+    <button
+      data-tv-focusable
+      className={cn(
+        'shrink-0 px-2.5 py-1 rounded-full text-xs whitespace-nowrap transition-colors border',
+        active
+          ? 'bg-accent text-on-accent border-accent'
+          : 'bg-chip text-muted border-line hover:text-content hover:bg-hover'
+      )}
+      onClick={onClick}
+    >
+      {label}
+    </button>
+  );
+}
+
 const ChannelRow = memo(function ChannelRow({
   channel,
+  displayName,
+  quality,
+  cctvStatus,
   active,
   cursor,
   isFav,
@@ -549,6 +719,12 @@ const ChannelRow = memo(function ChannelRow({
   onRemoveRecent,
 }: {
   channel: LiveChannelItem;
+  /** 归一后的显示名（官方源=官方名；IPTV=cleanName） */
+  displayName: string;
+  /** 质量徽标（4K 金 / 1080P 白 / 720P 灰；SD 不显示） */
+  quality?: QualityLabel;
+  /** CCTV 官方源状态：geo=版权受限、auth=需登录（灰名+说明徽标） */
+  cctvStatus?: 'ok' | 'geo' | 'auth';
   active: boolean;
   cursor: boolean;
   isFav: boolean;
@@ -634,8 +810,32 @@ const ChannelRow = memo(function ChannelRow({
               />
             )}
             <span className={cn('text-xs truncate', active ? 'text-accent font-medium' : 'text-content')}>
-              {channel.name}
+              {displayName}
             </span>
+            {quality && quality !== 'SD' && (
+              <span
+                className={cn('shrink-0 rounded-full border px-1.5 text-[10px] font-semibold leading-4', qualityBadgeClass(quality))}
+                title={quality === '4K' ? '4K 超高清频道' : quality === '1080P' ? '1080P 全高清' : '720P 高清'}
+              >
+                {quality}
+              </span>
+            )}
+            {cctvStatus === 'geo' && (
+              <span
+                className="shrink-0 rounded-full bg-chip px-1.5 text-[10px] text-faint border border-line"
+                title="央视频源：该频道在服务器出口地区受版权限制（如体育赛事），自动回退 IPTV 源同名频道"
+              >
+                版权
+              </span>
+            )}
+            {cctvStatus === 'auth' && (
+              <span
+                className="shrink-0 rounded-full bg-chip px-1.5 text-[10px] text-faint border border-line"
+                title="央视频源：该频道需登录才能观看"
+              >
+                需登录
+              </span>
+            )}
             {isHevc && (
               <span
                 className="shrink-0 rounded-full bg-warning/15 px-1.5 text-[10px] font-medium text-warning"
