@@ -28,6 +28,7 @@ const TvMusicStage = dynamic(() => import('@/components/tv-music-stage').then((m
   loading: () => <div className="h-40 rounded-2xl bg-chip animate-pulse" />,
 });
 import { useMusicPlayer } from '@/lib/music/player-store';
+import { aggregateTracks } from '@/lib/music/aggregate';
 import { useFavoriteMap, useMusicPlayerActions, useIsTvViewport } from '@/components/music-player-actions';
 import {
   musicApi,
@@ -59,6 +60,9 @@ import { PlayIcon, PlusCircleIcon, SearchIcon, TrashIcon } from '@/components/mu
 import './music-stage.css';
 
 type Tab = 'search' | 'charts' | 'favorites' | 'history' | 'playlists';
+
+/** 聚合搜索的音源参与顺序（= 默认播放源优先级，kuwo 直链最稳） */
+const SEARCH_AGGREGATE_SOURCES: MusicSourceKey[] = ['kuwo', 'luoxue', 'netease', 'joox'];
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'search', label: '搜索' },
@@ -129,6 +133,8 @@ function MusicPageContent() {
   const [keyword, setKeyword] = useState(urlQuery);
 
   const [results, setResults] = useState<MusicTrack[]>([]);
+  // 最近一次聚合搜索命中的音源数（展示「已聚合 N 个音源」徽标用）
+  const aggSourceCountRef = useRef(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
@@ -194,7 +200,7 @@ function MusicPageContent() {
 
   const favoritesMap = useFavoriteMap(visibleTracks);
 
-  const doSearch = useCallback(async (kw: string, src: MusicSourceKey) => {
+  const doSearch = useCallback(async (kw: string, src: 'auto' | MusicSourceKey) => {
     const q = kw.trim();
     if (!q) {
       setError('请输入歌名、歌手或专辑');
@@ -207,10 +213,35 @@ function MusicPageContent() {
     setError(null);
     setSearched(true);
     try {
-      const data = await musicApi.search({ q, source: src, limit: 50 }, controller.signal);
+      // 聚合搜索：并发全部音源（allSettled，单源失败不拖垮整体），
+      // 同名同歌手合并成一条、默认选直链最稳的源（kuwo > luoxue > netease > joox）。
+      // 若指定了具体音源（src 非 'auto'），该源结果排最前（优先展示用户选择）。
+      const sources: MusicSourceKey[] = src === 'auto' ? SEARCH_AGGREGATE_SOURCES : [src, ...SEARCH_AGGREGATE_SOURCES.filter((s) => s !== src)];
+      const settled = await Promise.allSettled(
+        sources.map((s) => musicApi.search({ q, source: s, limit: 50 }, controller.signal))
+      );
       if (controller.signal.aborted) return;
-      setResults(data.list);
-      if (data.error) setError(data.error);
+      const merged: MusicTrack[] = [];
+      let firstError = '';
+      let okCount = 0;
+      settled.forEach((r, i) => {
+        if (r.status === 'fulfilled') {
+          okCount += 1;
+          merged.push(...(r.value.list || []));
+          if (!firstError && r.value.error) firstError = r.value.error;
+        } else if (i === 0) {
+          // 用户指定的首选源失败时提示（其余源失败静默——聚合本就容忍部分失败）
+        }
+      });
+      if (okCount === 0) {
+        setResults([]);
+        setError(firstError || '搜索失败，请稍后重试');
+        return;
+      }
+      const agg = aggregateTracks(merged);
+      aggSourceCountRef.current = new Set(merged.map((t) => t.source)).size;
+      setResults(agg.map((it) => it.defaultSource.track));
+      if (!agg.length && firstError) setError(firstError);
     } catch (err) {
       if (controller.signal.aborted) return;
       setResults([]);
@@ -497,7 +528,7 @@ function MusicPageContent() {
                 )}
                 {!loading && !error && results.length > 0 && (
                   <>
-                    {listHeader(results.length, '搜索「' + keyword + '」共 ' + results.length + ' 首')}
+                    {listHeader(results.length, '搜索「' + keyword + '」共 ' + results.length + ' 首' + (aggSourceCountRef.current > 1 ? ' · 已聚合 ' + aggSourceCountRef.current + ' 个音源' : ''))}
                     <div>{results.map((t, i) => rowNode(t, i))}</div>
                   </>
                 )}
