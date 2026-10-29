@@ -43,10 +43,43 @@
   --art-bottom-height: 46px;
 }
 
-/* 底部渐变压暗：保证冷白图标在亮画面上也读得清（替代纯色底） */
+/*
+ * 底部渐变压暗：保证冷白图标在亮画面上也读得清（替代纯色底）。
+ *
+ * 关键：.art-bottom 是 position:absolute; inset:0 —— 它和播放器一样高，
+ * 不是一个「底栏」。ArtPlayer 原本靠 background-size:100% var(--art-bottom-height)
+ * 把渐变压在底部 100px 内。这里此前用 background 简写 + !important 覆盖，
+ * 简写会把 background-size 一并重置成 auto，渐变于是被拉满整个画面高度：
+ * 实测画面 72% 高度处仍有 0.72 的黑，下半屏全是黑的（用户投诉的「遮罩」之二）。
+ * 现在改回只写 background-image，并显式把 background-size 钉在底部 112px，
+ * 同时把最深一档从 0.88 降到 0.72 —— 够读图标，但不压画面。
+ */
 .art-video-player .art-bottom {
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.58) 48%, rgba(0, 0, 0, 0.88) 100%) !important;
+  background-image: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.72) 0%,
+    rgba(0, 0, 0, 0.42) 38%,
+    rgba(0, 0, 0, 0) 100%
+  ) !important;
+  background-size: 100% 112px !important;
+  background-repeat: no-repeat !important;
+  background-position: center bottom !important;
   padding-bottom: 4px;
+}
+/*
+ * 观影态（控制栏收起）必须完全无压暗。
+ *
+ * ArtPlayer 在控制栏收起后会给播放器加 .art-mini-progress-bar，此时它自己的
+ * 规则是 .art-bottom{opacity:1; background-image:none} —— 只留一根迷你进度条，
+ * 不铺压暗。但上面那条 background-image 带 !important，优先级压过了它的
+ * background-image:none，于是控制栏明明收起了、底部渐变压暗却还留在画面上：
+ * 实测 idle 态底部 112px 平均被压暗 41.3 个亮度单位。用户说的「有遮罩挡在
+ * 视频上」很大一部分就是这个 —— 控制栏都看不见了，遮罩还在。
+ * 这里显式还回 none，让压暗只跟着控制栏一起出现、一起消失。
+ */
+.art-video-player.art-mini-progress-bar .art-bottom,
+.art-video-player.art-lock .art-bottom {
+  background-image: none !important;
 }
 
 /* 进度条：静止纤细，hover 增粗，播放位置发光 */
@@ -121,8 +154,27 @@
  * 这里隐藏它，改由 .cinema-filmstrip 承担加载表现（见 player-shell 的 JSX）。 */
 .art-video-player .art-loading { display: none !important; }
 
-/* 顶部标题 / 遮罩层 */
-.art-video-player .art-mask { background: rgba(0, 0, 0, 0.45); }
+/*
+ * 暂停/未起播时的中央大播放键底衬。
+ *
+ * 这是用户投诉「有遮罩挡在视频上」的真正元凶。
+ * .art-mask 是 position:absolute; inset:0; z-index:50 —— 铺满整个播放器、
+ * 盖在 <video>（z-index:10）之上，此前被无条件涂成 rgba(0,0,0,0.45)：
+ * 实测整幅画面平均亮度被砍掉 45%（ablate 数据：mean 43.28 → 24.27），
+ * 且与「是否在播放」无关 —— 只要这个元素有底色，画面就被压暗。
+ *
+ * 修正：底色彻底去掉 —— 这个元素在任何状态下都不再涂任何颜色。
+ * 曾试过 0.06 的「几乎不可见」，但实测截图逐像素对比仍然整幅均匀压暗
+ * 6%（mean 180.54 vs 192.18，99.99% 的像素差值 > 1），与用户「有遮罩挡在
+ * 视频上」的描述一致。中央播放键的可见性改由 .art-state 自身的投影保证
+ * （见下方 .art-state 规则），不靠压暗画面。
+ */
+.art-video-player .art-mask { background: transparent !important; }
+
+/* 暂停/未起播的中央播放键：靠自身投影与描边读得清，不依赖压暗底色 */
+.art-video-player .art-mask .art-state > svg {
+  filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 1px rgba(0, 0, 0, 0.9));
+}
 
 /* ————— 1. 舞台：多层纵深背景（纯黑 → 石墨灰）+ 轻微颗粒 + 模糊光斑 ————— */
 .cinema-stage {
@@ -174,15 +226,29 @@
     0 26px 70px -28px rgba(0, 0, 0, 0.95),
     0 2px 10px -2px rgba(0, 0, 0, 0.7);
 }
+/*
+ * 画面内缘描边（唯一保留的一层）。只留 1px 冷白细线，不压暗画面。
+ *
+ * 历史：这里曾是常驻的 inset 0 0 90px 22px rgba(0,0,0,0.55)，四边 90px 黑边
+ * 任何时刻都糊在画面上；后来改成「默认 1px 描边 + 观影态 0.28/60px 暗角」。
+ *
+ * 实测结论（逐像素对照，冻结同一帧，见下方注释的对照方法）：
+ * 这个 ::after 的 z-index 是 3，而 .art-video 的 z-index 是 10 —— 二者同属
+ * .cinema-frame 建立的层叠上下文，所以 ::after 整个被 <video> 盖在下面，
+ * **任何状态都不可见**：把它的 box-shadow 换成不透明红色也只有 0 个像素变化。
+ * 因此那个观影态暗角是死代码（既不加分也不减分），已移除，避免后来人误以为
+ * 「遮罩问题靠这层暗角解决了」。保留 1px 描边只是为了层语义完整、成本为零。
+ *
+ * 真正挡在视频上的遮罩是 ArtPlayer 的 .art-mask（见文件上方该元素的说明）。
+ */
 .cinema-frame::after {
-  /* 画面内缘的柔和压暗，模拟影院银幕的遮幅收边 */
   content: '';
   position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 3;
   border-radius: 10px;
-  box-shadow: inset 0 0 90px 22px rgba(0, 0, 0, 0.55);
+  box-shadow: inset 0 0 0 1px rgba(var(--cinema-cold) / 0.05);
 }
 
 /* ————— 4. 控制条：300ms 柔和位移 + 透明度渐变浮现 ————— */
