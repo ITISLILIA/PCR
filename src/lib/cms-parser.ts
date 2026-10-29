@@ -1,4 +1,5 @@
 import type { SearchResultItem, VideoDetail } from './types';
+import { stripPunctSymbols } from './punct-regex';
 
 /**
  * Apple CMS（苹果CMS）资源站响应解析
@@ -170,9 +171,12 @@ export function filterAdultResults<T extends { typeName?: string }>(items: T[], 
 /**
  * 归一化标题/关键词：去空白、标点与符号，转小写。
  * 用于跨标点差异匹配（源站存「摔跤吧!爸爸」而用户搜「摔跤吧！爸爸」）。
+ *
+ * 不用 \p{P}\p{S}：Android/TV 内嵌服务端跑无 ICU 的 libnode，属性转义在解析期就抛
+ * SyntaxError（详见 src/lib/punct-regex.ts）。
  */
 export function normalizeTitle(s: string): string {
-  return s.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  return stripPunctSymbols(s.toLowerCase());
 }
 
 /**

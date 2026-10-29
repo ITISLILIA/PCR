@@ -12,6 +12,7 @@
  */
 
 import type { DanmakuItem } from '../types';
+import { stripPunctSymbolsOne } from '../punct-regex';
 
 export type DanmakuMode = 'scroll' | 'top' | 'bottom';
 
@@ -31,11 +32,12 @@ export function toHalfWidth(text: string): string {
   return text.replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0)).replace(/\u3000/g, ' ');
 }
 
-/** 合并用的归一化文本：全角转半角 + 去空白标点 + 大小写统一 */
+/**
+ * 合并用的归一化文本：全角转半角 + 去空白标点 + 大小写统一。
+ * 同样避开 \p{P}\p{S}：无 ICU 的 libnode 会在解析期抛 SyntaxError。
+ */
 export function normalizeDanmakuText(text: string): string {
-  return toHalfWidth(text)
-    .toLowerCase()
-    .replace(/[\s\p{P}\p{S}]/gu, '');
+  return stripPunctSymbolsOne(toHalfWidth(text).toLowerCase());
 }
 
 /** 连续 3 个以上相同字符折叠（「哈哈哈哈哈哈」→「哈哈哈」） */
