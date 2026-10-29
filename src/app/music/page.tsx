@@ -146,6 +146,43 @@ function MusicPageContent() {
   const abortRef = useRef<AbortController | null>(null);
   const currentTrack = useMusicPlayer((s) => s.track);
 
+  // —— 设备互连推送消费（tv-device-link-receiver 存入）——
+  // payload: {kind:'music', title, artist?, source?}：按歌名搜索后自动播第一首（匹配歌手优先）
+  const pendingPushRef = useRef<{ title: string; artist?: string } | null>(null);
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem('libretv-music-push');
+      if (!raw) return;
+      sessionStorage.removeItem('libretv-music-push');
+      const payload = JSON.parse(raw) as { kind?: string; title?: string; artist?: string; source?: string };
+      if (payload.kind !== 'music' || !payload.title) return;
+      if (payload.source) {
+        const src = normalizeMusicSourceKey(payload.source);
+        if (src && clientSourceHasCharts !== undefined) setSource(src);
+      }
+      pendingPushRef.current = { title: payload.title, artist: payload.artist };
+      setKeyword(payload.title);
+      setTab('search');
+      void doSearch(payload.title, source);
+    } catch {
+      /* 忽略坏 payload */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 搜索结果回来后消费推送：挑第一首（有 artist 时优先匹配歌手名）
+  useEffect(() => {
+    const pending = pendingPushRef.current;
+    if (!pending || results.length === 0) return;
+    pendingPushRef.current = null;
+    const picked =
+      (pending.artist && results.find((t) => t.artist.some((a) => a.includes(pending.artist!)))) ||
+      results[0];
+    play(picked);
+    toast('已开始播放推送：' + picked.name, 'success');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [results]);
+
   const visibleTracks = useMemo<MusicTrack[]>(() => {
     if (tab === 'search') return results;
     if (tab === 'charts') return chartList;

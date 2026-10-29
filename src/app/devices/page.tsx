@@ -25,9 +25,7 @@ import {
   type LocalDevice,
 } from '@/lib/device-link/client';
 import {
-  type DeviceCommand,
   type DeviceInfo,
-  type PushMediaPayload,
   type RemoteKeyName,
 } from '@/lib/device-link/protocol';
 // 图标：项目未依赖 lucide-react，用内联 SVG（与 music-icons 同思路），避免新增依赖
@@ -56,12 +54,6 @@ const Rewind = (p: IconProps) => <I {...p} d="m21 5-8 7 8 7V5Z" extra={<path d="
 const Square = (p: IconProps) => <I {...p} d="M5 5h14v14H5V5Z" />;
 const Send = (p: IconProps) => <I {...p} d="m22 2-11 11" extra={<path d="M22 2 15 22l-4-9-9-4 20-7Z" />} />;
 const MonitorSmartphone = (p: IconProps) => <I {...p} d="M2 4h16v10H2z" extra={<path d="M8 18h4M12 14v4M18 8h4v12h-6" />} />;
-
-/** 推送媒体到接收端（第一期不做媒体抓取，此函数导出备用） */
-export async function pushMedia(from: string, to: string, media: PushMediaPayload): Promise<boolean> {
-  const cmd: DeviceCommand = { type: 'push-media', media };
-  return sendCommand(from, to, cmd);
-}
 
 /** 长按重复发送的参数 */
 const LONG_PRESS_DELAY_MS = 500;

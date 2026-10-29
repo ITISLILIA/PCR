@@ -20,6 +20,7 @@ import {
   type DevicePlatform,
   type DeviceRole,
   type DeviceEnvelope,
+  type PushMediaPayload,
 } from './protocol';
 
 /** localStorage key：device id 按 role 分开存，避免遥控和接收端互相覆盖 */
@@ -158,4 +159,9 @@ export function useDevicePolling(receiverId: string | null, onCommand: (command:
       if (timer) clearTimeout(timer);
     };
   }, [receiverId]);
+}
+
+/** 推送媒体到接收端（video→/watch，music→/music 自动搜索播放） */
+export async function pushMedia(from: string, to: string, media: PushMediaPayload): Promise<boolean> {
+  return sendCommand(from, to, { type: 'push-media', media } as DeviceCommand);
 }
