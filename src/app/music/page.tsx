@@ -140,6 +140,8 @@ function MusicPageContent() {
   const [searched, setSearched] = useState(false);
 
   const [charts, setCharts] = useState<MusicChart[]>([]);
+  // 「为你推荐」：热歌榜前 30 首（netease 唯一有榜单的源），未搜索时展示
+  const [recommend, setRecommend] = useState<MusicTrack[]>([]);
   const [chartKey, setChartKey] = useState<string>('');
   const [chartList, setChartList] = useState<MusicTrack[]>([]);
   const [chartLoading, setChartLoading] = useState(false);
@@ -275,7 +277,24 @@ function MusicPageContent() {
     };
   }, [source]);
 
-  // 榜单曲目：只在排行榜 Tab 下加载
+  // 「为你推荐」：mount 拉一次热歌榜前 30（静默失败——推荐是锦上添花，不提示错误）
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const charts = await musicApi.charts('netease');
+        const hot = charts.charts.find((c) => /热歌|热榜|hot/i.test(c.name)) || charts.charts[0];
+        if (!hot || cancelled) return;
+        const d = await musicApi.chartTracks(hot.key, 'netease', 30);
+        if (!cancelled) setRecommend(d.list || []);
+      } catch {
+        // 静默：推荐加载失败不提示
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   useEffect(() => {
     if (tab !== 'charts' || !chartKey) return;
     let cancelled = false;
@@ -533,11 +552,41 @@ function MusicPageContent() {
                   </>
                 )}
                 {!searched && !loading && (
-                  <EmptyState
-                    icon="search"
-                    title="搜索你想听的歌"
-                    description="支持歌名、歌手、专辑，回车即搜；也可以切到「排行榜」直接听热歌榜。"
-                  />
+                  <>
+                    <EmptyState
+                      icon="search"
+                      title="搜索你想听的歌"
+                      description="同名同歌手自动聚合多个音源，默认选直链最稳的；也可以切到「排行榜」直接听热歌榜。"
+                    />
+                    {recommend.length > 0 && (
+                      <div className="mt-2">
+                        <div className="flex items-center justify-between px-1">
+                          <h2 className="text-sm font-semibold text-fg">为你推荐</h2>
+                          <span className="text-xs text-faint">热歌榜</span>
+                        </div>
+                        <div className="mt-2 flex gap-3 overflow-x-auto pb-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                          {recommend.slice(0, 20).map((t) => (
+                            <button
+                              key={t.source + ':' + t.id}
+                              type="button"
+                              onClick={() => actions.playTrack(t, recommend)}
+                              className={cn(
+                                'group w-[120px] shrink-0 text-left',
+                                isTv && 'w-[160px]'
+                              )}
+                              data-tv-focusable={isTv ? '' : undefined}
+                            >
+                              <div className="flex aspect-square items-center justify-center overflow-hidden rounded-lg bg-chip transition-transform duration-300 group-hover:scale-105">
+                                <span className="text-2xl text-faint">{(t.artist || []).join('').slice(0, 1) || '♪'}</span>
+                              </div>
+                              <p className="mt-1.5 truncate text-xs font-medium text-fg">{t.name}</p>
+                              <p className="truncate text-[11px] text-faint">{(t.artist || []).join('/')}</p>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </>
             )}
