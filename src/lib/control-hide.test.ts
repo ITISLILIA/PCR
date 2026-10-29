@@ -16,11 +16,12 @@ describe('控制栏隐藏策略', () => {
     expect(DESKTOP_CONTROL_HIDE_MS).toBeLessThan(ART_DEFAULT_CONTROL_HIDE_MS);
   });
 
-  it('触屏常驻：复刻 ArtPlayer 的 timeupdate 判定，永不满足隐藏条件', () => {
+  it('触屏 3.5s 定时隐藏：慢于桌面，略宽于库默认（按钮可点），ArtPlayer 判定可达', () => {
     // ArtPlayer: Date.now() - timer >= CONTROL_HIDE_TIME 时 hide
-    const timer = Date.now();
-    expect(Date.now() - timer >= TOUCH_CONTROL_HIDE_MS).toBe(false);
-    // 即便计时器被异常修改到很久以前，也不会溢出成真
-    expect(Date.now() - 0 >= TOUCH_CONTROL_HIDE_MS).toBe(false);
+    expect(TOUCH_CONTROL_HIDE_MS).toBe(3500);
+    expect(TOUCH_CONTROL_HIDE_MS).toBeGreaterThan(DESKTOP_CONTROL_HIDE_MS);
+    // 模拟 4s 前显示的控制栏：判定满足 → 自动收起（真机反馈的「遮罩不消失」不再发生）
+    const timer = Date.now() - 4000;
+    expect(Date.now() - timer >= TOUCH_CONTROL_HIDE_MS).toBe(true);
   });
 });

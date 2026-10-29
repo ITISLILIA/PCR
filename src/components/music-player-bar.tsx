@@ -99,6 +99,28 @@ export function MusicPlayerBar() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /**
+   * timeupdate 轮询兜底（真机 Android WebView 有不触发 timeupdate 的情况：
+   * 进度条不走、歌词不动，最终卡死崩溃）。250ms 轮询读 audio.currentTime
+   * 直接同步 zustand；timeupdate 正常触发时两者写同一值，无副作用。
+   * 仅在播放中启用轮询，暂停即停，避免空转耗电。
+   */
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const audio = audioRef.current;
+      if (!audio || audio.paused) return;
+      // 1s 内收到过原生 timeupdate 就不重复写（节流，同时保留「活着」心跳）
+      const pos = audio.currentTime;
+      const s = useMusicPlayer.getState();
+      if (Math.abs((s.currentTime ?? 0) - pos) < 0.05) return;
+      useMusicPlayer.setState({
+        currentTime: pos,
+        duration: Number.isFinite(audio.duration) ? audio.duration : s.duration,
+      });
+    }, 250);
+    return () => window.clearInterval(id);
+  }, []);
+
   const handleNext = useCallback(() => {
     useMusicPlayer.getState().next();
   }, []);

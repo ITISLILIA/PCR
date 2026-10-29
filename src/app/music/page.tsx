@@ -17,6 +17,7 @@ import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 import { MusicPlayerBar } from '@/components/music-player-bar';
 import { MusicFullscreen } from '@/components/music-fullscreen';
+import { MusicErrorBoundary } from '@/components/music-error-boundary';
 import { MusicStage } from '@/components/music-stage';
 import { MusicTrackRow } from '@/components/music-track-row';
 import { PartyPanel } from '@/components/party-panel';
@@ -637,8 +638,13 @@ function MusicPageContent() {
         />
       </div>
 
-      <MusicPlayerBar />
-      <MusicFullscreen />
+      {/* 渲染期错误兜底：歌词/进度异常只降级成恢复条，不再白屏 */}
+      <MusicErrorBoundary label="播放条">
+        <MusicPlayerBar />
+      </MusicErrorBoundary>
+      <MusicErrorBoundary label="全屏播放">
+        <MusicFullscreen />
+      </MusicErrorBoundary>
     </>
   );
 }

@@ -10,8 +10,9 @@ export const ART_DEFAULT_CONTROL_HIDE_MS = 3000;
 /** 桌面：鼠标停止移动 / 离开播放器后快速收起 */
 export const DESKTOP_CONTROL_HIDE_MS = 800;
 /**
- * 触屏：永不自动隐藏（issue LibreSpark/LibreTV#937）。
- * ArtPlayer 的判定是 `Date.now() - timer >= CONTROL_HIDE_TIME`，该差值是毫秒级，
- * 恒小于 MAX_SAFE_INTEGER，因此自动隐藏永不触发——由「点按视频 toggle」收起。
+ * 触屏：与桌面同为定时隐藏，但给更长的 3.5s（真机反馈常驻控制栏遮画面下半部，
+ * 且 WebView 里点按 toggle 常被自绘层吞掉导致永不收起）。
+ * 3.5s 内完成点按足够；ArtPlayer 按 CONTROL_HIDE_TIME 自动收起。
+ * 点播 / 直播两个播放器先后挂载时以 ART_DEFAULT_CONTROL_HIDE_MS 为恢复基准。
  */
-export const TOUCH_CONTROL_HIDE_MS = Number.MAX_SAFE_INTEGER;
+export const TOUCH_CONTROL_HIDE_MS = 3500;

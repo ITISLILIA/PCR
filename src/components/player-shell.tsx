@@ -509,6 +509,9 @@ export function PlayerShell({
     // ArtPlayer 默认 3 秒才隐藏控制栏；桌面失去鼠标悬停后缩短为 0.8 秒。
     // 触屏没有 hover，自动隐藏会让按钮来不及点（issue #937）：改为常驻，
     // 由「点按视频 toggle」收起。CONTROL_HIDE_TIME 是 static，创建后修改立即生效。
+    // 触屏与桌面统一「活动显示 + 定时隐藏」：常驻控制栏会遮住画面下半部
+    //（真机反馈 m07968），且 WebView 点按 toggle 事件常被自绘层吞掉导致永不收起。
+    // 触屏用更长的 3.5s 隐藏时间，点按钮依然来得及。
     const touchPointer = prefersTouchPointer();
     Artplayer.CONTROL_HIDE_TIME = touchPointer ? TOUCH_CONTROL_HIDE_MS : DESKTOP_CONTROL_HIDE_MS;
 
@@ -1010,13 +1013,24 @@ export function PlayerShell({
       art.controls.show = false;
       stageRef.current?.classList.add('cinema-stage-idle');
     };
-    // 触屏不监听 mousemove/mouseleave，也跳过初始显示：iOS 点按视频的合成事件
-    // 序列是 mousemove → click，若 mousemove 先把 show 置 true，紧跟的 ArtPlayer
-    // click toggle 会把它翻回 false——控制栏「闪一下即隐」，正是 issue #937 的病灶
+    // 桌面：mousemove 显示 + 失焦收起；触屏：pointermove 显示（拖动/点按时触发），
+    // 收起交给 ArtPlayer 内建 CONTROL_HIDE_TIME(3.5s) 定时器。
+    // 触屏不监听 mousemove/mouseleave：iOS 点按视频的合成事件序列是
+    // mousemove → click，若 mousemove 先把 show 置 true，紧跟的 ArtPlayer
+    // click toggle 会把它翻回 false——控制栏「闪一下即隐」（issue #937）。
     if (!touchPointer) {
       el?.addEventListener('mousemove', showControlsOnPointerMove);
       el?.addEventListener('mouseleave', hideControlsOnMouseLeave);
       showControlsOnPointerMove();
+    } else {
+      el?.addEventListener(
+        'pointermove',
+        (e) => {
+          // 手指离开屏幕后的合成 mousemove 不再触发；pointerType==='touch' 才是真触摸
+          if ((e as PointerEvent).pointerType === 'touch') showControlsOnPointerMove();
+        },
+        { passive: true }
+      );
     }
 
     const onTouchStart = (e: TouchEvent) => {
