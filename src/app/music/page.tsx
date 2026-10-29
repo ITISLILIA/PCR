@@ -353,7 +353,7 @@ function MusicPageContent() {
     };
   }, [source]);
 
-  // 「为你推荐」：热歌/新歌/飙升/原创四榜 tab，6s 超时降级为空态（不空转）
+  // 「为你推荐」：热歌/新歌/飙升/原创四榜 tab，15s 才降级（服务端榜单死线 25s，设备冷启实测 20~25s）
   const [recommendTab, setRecommendTab] = useState(0);
   const [recommendState, setRecommendState] = useState<'loading' | 'ok' | 'down'>('loading');
   useEffect(() => {
@@ -361,7 +361,7 @@ function MusicPageContent() {
     setRecommendState('loading');
     const timer = setTimeout(() => {
       if (!cancelled) setRecommendState((prev) => (prev === 'loading' ? 'down' : prev));
-    }, 6000);
+    }, 15000);
     (async () => {
       try {
         const charts = await musicApi.charts('netease');
@@ -378,8 +378,11 @@ function MusicPageContent() {
         const d = await musicApi.chartTracks(hot.key, 'netease', 30);
         if (cancelled) return;
         clearTimeout(timer);
-        setRecommend(d.list || []);
-        setRecommendState(d.list && d.list.length > 0 ? 'ok' : 'down');
+        const list = d.list || [];
+        setRecommend(list);
+        // 即使前端计时器已把状态置为 down，只要数据最终回来了就恢复展示（慢网点过重试按钮也不用整页重进）
+        if (list.length > 0) setRecommendState('ok');
+        else setRecommendState((prev) => (prev === 'ok' ? prev : 'down'));
       } catch {
         if (!cancelled) {
           clearTimeout(timer);
