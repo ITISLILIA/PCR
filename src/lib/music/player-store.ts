@@ -12,6 +12,7 @@
 import { create } from 'zustand';
 import type { MusicTrack } from '@/lib/types';
 import { upsertMusicHistory } from '@/lib/db';
+import type { AggregateMeta } from './aggregate';
 import {
   buildQueue,
   makeQueueItem,
@@ -66,6 +67,10 @@ export interface MusicPlayerState {
   /** 当前曲目的封面（延迟解析） */
   cover: string | null;
   error: string | null;
+  /** 聚合搜索的换源元数据（trackKey -> 可用源列表），仅内存，不进 Dexie */
+  aggregateMeta: AggregateMeta;
+  /** 无缝换源的落点秒数：新直链 canplay 时 seek 回去继续播（null=无待恢复） */
+  pendingSeek: number | null;
 
   playTrack: (track: MusicTrack, list?: MusicTrack[]) => void;
   setQueue: (tracks: MusicTrack[], startIndex: number) => void;
@@ -88,6 +93,8 @@ export interface MusicPlayerState {
   setSinkId: (id: string | null) => void;
   setCover: (url: string | null) => void;
   setError: (msg: string | null) => void;
+  setAggregateMeta: (meta: AggregateMeta) => void;
+  setPendingSeek: (sec: number | null) => void;
   toggle: () => void;
   next: (auto?: boolean) => void;
   prev: () => { kind: 'restart' } | { kind: 'index'; index: number };
@@ -185,6 +192,8 @@ export const useMusicPlayer = create<MusicPlayerState>((set, get) => ({
   sinkId: null,
   cover: null,
   error: null,
+  aggregateMeta: {},
+  pendingSeek: null,
 
   playTrack: (track, list) => {
     const target = list && list.length > 0 ? list : (get().queue.length > 0 ? get().queue.map((q) => q.track) : [track]);
@@ -284,6 +293,8 @@ export const useMusicPlayer = create<MusicPlayerState>((set, get) => ({
   setSinkId: (sinkId) => set({ sinkId }),
   setCover: (cover) => set({ cover }),
   setError: (error) => set({ error }),
+  setAggregateMeta: (aggregateMeta) => set({ aggregateMeta }),
+  setPendingSeek: (pendingSeek) => set({ pendingSeek }),
 
   toggle: () => {
     const { track, playing } = get();

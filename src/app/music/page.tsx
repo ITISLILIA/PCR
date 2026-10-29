@@ -19,7 +19,8 @@ import { MusicPlayerBar } from '@/components/music-player-bar';
 import { MusicFullscreen } from '@/components/music-fullscreen';
 import { MusicErrorBoundary } from '@/components/music-error-boundary';
 import { MusicStage } from '@/components/music-stage';
-import { MusicTrackRow } from '@/components/music-track-row';
+import { MusicStageLyric } from '@/components/music-stage-lyric';
+import { MusicTrackRow, rowCover } from '@/components/music-track-row';
 import { PartyPanel } from '@/components/party-panel';
 import dynamic from 'next/dynamic';
 // TV 大屏舞台按需加载：只在电视视口下渲染，普通浏览器不下载这块 chunk
@@ -28,7 +29,7 @@ const TvMusicStage = dynamic(() => import('@/components/tv-music-stage').then((m
   loading: () => <div className="h-40 rounded-2xl bg-chip animate-pulse" />,
 });
 import { useMusicPlayer } from '@/lib/music/player-store';
-import { aggregateTracks } from '@/lib/music/aggregate';
+import { aggregateTracks, AGGREGATE_SOURCE_NAME, type AggregateItem, type AggregateMeta } from '@/lib/music/aggregate';
 import { useFavoriteMap, useMusicPlayerActions, useIsTvViewport } from '@/components/music-player-actions';
 import {
   musicApi,
@@ -40,7 +41,7 @@ import {
 } from '@/lib/music/api-client';
 import { EmptyState, ErrorState, LoadingState } from '@/components/states';
 import { useToast } from '@/components/toast';
-import { cn, formatRelativeTime } from '@/lib/utils';
+import { cn, formatRelativeTime, formatTime } from '@/lib/utils';
 import {
   addTrackToMusicPlaylist,
   createMusicPlaylist,
@@ -63,6 +64,9 @@ type Tab = 'search' | 'charts' | 'favorites' | 'history' | 'playlists';
 
 /** 聚合搜索的音源参与顺序（= 默认播放源优先级，kuwo 直链最稳） */
 const SEARCH_AGGREGATE_SOURCES: MusicSourceKey[] = ['kuwo', 'luoxue', 'netease', 'joox'];
+
+/** 推荐区榜单 tab（netease 热歌/新歌/飙升/原创，顺序对应 charts 返回） */
+const RECOMMEND_TABS = ['热歌', '新歌', '飙升', '原创'] as const;
 
 const TABS: { key: Tab; label: string }[] = [
   { key: 'search', label: '搜索' },
@@ -142,6 +146,10 @@ function MusicPageContent() {
   const [charts, setCharts] = useState<MusicChart[]>([]);
   // 「为你推荐」：热歌榜前 30 首（netease 唯一有榜单的源），未搜索时展示
   const [recommend, setRecommend] = useState<MusicTrack[]>([]);
+  // 聚合搜索条目（key -> sources），驱动「换源」面板与源徽标
+  const [aggItems, setAggItems] = useState<AggregateItem[]>([]);
+  // 换源面板状态：当前行对应聚合条目（null=关闭）
+  const [switchItem, setSwitchItem] = useState<AggregateItem | null>(null);
   const [chartKey, setChartKey] = useState<string>('');
   const [chartList, setChartList] = useState<MusicTrack[]>([]);
   const [chartLoading, setChartLoading] = useState(false);
@@ -154,6 +162,54 @@ function MusicPageContent() {
 
   const abortRef = useRef<AbortController | null>(null);
   const currentTrack = useMusicPlayer((s) => s.track);
+  const stageMode = useMusicPlayer((s) => s.stageMode);
+  const setStageMode = useMusicPlayer((s) => s.setStageMode);
+
+  // SONORA 键盘快捷键：空格播放暂停 / ←→ ±5s / ↑↓ 切歌 / L 歌词模式 / F 沉浸模式 / Esc 退出
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      const st = useMusicPlayer.getState();
+      if (!st.track) return;
+      switch (e.key) {
+        case ' ':
+          e.preventDefault();
+          st.toggle();
+          break;
+        case 'ArrowLeft':
+          e.preventDefault();
+          actions.seek(Math.max(0, st.currentTime - 5));
+          break;
+        case 'ArrowRight':
+          e.preventDefault();
+          actions.seek(Math.min(st.duration || st.currentTime + 5, st.currentTime + 5));
+          break;
+        case 'ArrowUp':
+          e.preventDefault();
+          actions.next();
+          break;
+        case 'ArrowDown':
+          e.preventDefault();
+          actions.prev();
+          break;
+        case 'l':
+        case 'L':
+          setStageMode(st.stageMode === 'lyric' ? 'standard' : 'lyric');
+          break;
+        case 'f':
+        case 'F':
+          st.setFullscreen(!st.fullscreen);
+          break;
+        case 'Escape':
+          if (st.stageMode !== 'standard') setStageMode('standard');
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // actions 是模块级单例（引用恒定），eslint 需显式声明
+  }, [setStageMode, actions]);
 
   // —— 设备互连推送消费（tv-device-link-receiver 存入）——
   // payload: {kind:'music', title, artist?, source?}：按歌名搜索后自动播第一首（匹配歌手优先）
@@ -215,10 +271,25 @@ function MusicPageContent() {
     setError(null);
     setSearched(true);
     try {
+      // auto：走服务端聚合接口（/api/music/aggregate，6s/源超时，服务端归一化合并）；
+      // 指定音源：仍客户端并发（用户点名的源排最前）。
+      if (src === 'auto') {
+        const res = await musicApi.aggregate({ q }, controller.signal);
+        if (controller.signal.aborted) return;
+        const agg = res.items || [];
+        aggSourceCountRef.current = new Set(agg.flatMap((it) => it.sources.map((sc) => sc.source))).size;
+        setAggItems(agg);
+        const meta: AggregateMeta = {};
+        for (const it of agg) meta[it.key] = it.sources;
+        useMusicPlayer.getState().setAggregateMeta(meta);
+        setResults(agg.map((it) => it.defaultSource.track));
+        if (!agg.length) setError(res.error || '所有音源均无结果或暂时不可用');
+        return;
+      }
       // 聚合搜索：并发全部音源（allSettled，单源失败不拖垮整体），
       // 同名同歌手合并成一条、默认选直链最稳的源（kuwo > luoxue > netease > joox）。
       // 若指定了具体音源（src 非 'auto'），该源结果排最前（优先展示用户选择）。
-      const sources: MusicSourceKey[] = src === 'auto' ? SEARCH_AGGREGATE_SOURCES : [src, ...SEARCH_AGGREGATE_SOURCES.filter((s) => s !== src)];
+      const sources: MusicSourceKey[] = [src, ...SEARCH_AGGREGATE_SOURCES.filter((s) => s !== src)];
       const settled = await Promise.allSettled(
         sources.map((s) => musicApi.search({ q, source: s, limit: 50 }, controller.signal))
       );
@@ -242,6 +313,11 @@ function MusicPageContent() {
       }
       const agg = aggregateTracks(merged);
       aggSourceCountRef.current = new Set(merged.map((t) => t.source)).size;
+      setAggItems(agg);
+      // aggregateMeta：trackKey -> 可用源（换源面板用），仅内存不进 Dexie
+      const meta: AggregateMeta = {};
+      for (const it of agg) meta[it.key] = it.sources;
+      useMusicPlayer.getState().setAggregateMeta(meta);
       setResults(agg.map((it) => it.defaultSource.track));
       if (!agg.length && firstError) setError(firstError);
     } catch (err) {
@@ -277,24 +353,45 @@ function MusicPageContent() {
     };
   }, [source]);
 
-  // 「为你推荐」：mount 拉一次热歌榜前 30（静默失败——推荐是锦上添花，不提示错误）
+  // 「为你推荐」：热歌/新歌/飙升/原创四榜 tab，6s 超时降级为空态（不空转）
+  const [recommendTab, setRecommendTab] = useState(0);
+  const [recommendState, setRecommendState] = useState<'loading' | 'ok' | 'down'>('loading');
   useEffect(() => {
     let cancelled = false;
+    setRecommendState('loading');
+    const timer = setTimeout(() => {
+      if (!cancelled) setRecommendState((prev) => (prev === 'loading' ? 'down' : prev));
+    }, 6000);
     (async () => {
       try {
         const charts = await musicApi.charts('netease');
-        const hot = charts.charts.find((c) => /热歌|热榜|hot/i.test(c.name)) || charts.charts[0];
-        if (!hot || cancelled) return;
+        if (cancelled) return;
+        const order = /热歌|热榜|hot/i;
+        const hot =
+          recommendTab === 0
+            ? charts.charts.find((c) => order.test(c.name)) || charts.charts[0]
+            : charts.charts[recommendTab] || charts.charts[0];
+        if (!hot) {
+          setRecommendState('down');
+          return;
+        }
         const d = await musicApi.chartTracks(hot.key, 'netease', 30);
-        if (!cancelled) setRecommend(d.list || []);
+        if (cancelled) return;
+        clearTimeout(timer);
+        setRecommend(d.list || []);
+        setRecommendState(d.list && d.list.length > 0 ? 'ok' : 'down');
       } catch {
-        // 静默：推荐加载失败不提示
+        if (!cancelled) {
+          clearTimeout(timer);
+          setRecommendState('down');
+        }
       }
     })();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, []);
+  }, [recommendTab]);
   useEffect(() => {
     if (tab !== 'charts' || !chartKey) return;
     let cancelled = false;
@@ -368,9 +465,26 @@ function MusicPageContent() {
   };
 
   const play = (track: MusicTrack) => {
-    actions.playTrack(track, visibleTracks);
+    useMusicPlayer.setState({ pendingSeek: null });
+    // 推荐区卡片点击：用榜单列表做播放队列（当前项起播），其余区域仍用当前 tab 可见列表
+    const list = recommend.some((t) => t.source === track.source && t.id === track.id) ? recommend : visibleTracks;
+    actions.playTrack(track, list);
     const st = useMusicPlayer.getState();
     st.saveHistory(0);
+  };
+
+  /** 无缝换源：记当前进度 → playTrack 同名歌（换源的 track）→ 播放条在新直链 canplay 后 seek 回去 */
+  const switchToSource = (item: AggregateItem, source: AggregateItem['sources'][number]) => {
+    const st = useMusicPlayer.getState();
+    const resumeAt = st.currentTime;
+    setSwitchItem(null);
+    if (!st.track) {
+      actions.playTrack(source.track, [source.track]);
+      return;
+    }
+    st.setPendingSeek(resumeAt);
+    actions.playTrack(source.track, [source.track, ...st.queue.map((q) => q.track).filter((t) => !(t.id === st.track!.id && t.source === st.track!.source))]);
+    toast('已切换到「' + (AGGREGATE_SOURCE_NAME[source.source] ?? source.source) + '」', 'success');
   };
 
   const addToPlaylistFlow = async (track: MusicTrack) => {
@@ -399,24 +513,48 @@ function MusicPageContent() {
     }
   };
 
-  const rowNode = (track: MusicTrack, i: number, onRemove?: () => void) => (
-    <MusicTrackRow
-      key={track.source + '-' + track.id + '-' + i}
-      track={track}
-      index={i}
-      active={currentTrack?.id === track.id && currentTrack?.source === track.source}
-      liked={Boolean(favoritesMap.map[track.sourceKey + '::' + track.id])}
-      onPlay={() => play(track)}
-      onLike={() => {
-        favoritesMap.toggle(track);
-        void reloadLocal();
-      }}
-      onAddToPlaylist={() => void addToPlaylistFlow(track)}
-      onDownload={() => void download(track)}
-      onRemove={onRemove}
-      compact={isTv}
-    />
-  );
+  const rowNode = (track: MusicTrack, i: number, onRemove?: () => void) => {
+    const agg = aggItems.find((it) => it.sources.some((sc) => sc.source === track.source && sc.id === track.id));
+    return (
+      <div key={track.source + '-' + track.id + '-' + i} className="relative">
+        <MusicTrackRow
+          track={track}
+          index={i}
+          active={currentTrack?.id === track.id && currentTrack?.source === track.source}
+          liked={Boolean(favoritesMap.map[track.sourceKey + '::' + track.id])}
+          onPlay={() => play(track)}
+          onLike={() => {
+            favoritesMap.toggle(track);
+            void reloadLocal();
+          }}
+          onAddToPlaylist={() => void addToPlaylistFlow(track)}
+          onDownload={() => void download(track)}
+          onRemove={onRemove}
+          compact={isTv}
+        />
+        {agg && agg.sources.length > 1 && (
+          <div className="pointer-events-none absolute bottom-0.5 right-2 z-10 flex items-center gap-1">
+            {agg.sources.slice(0, 3).map((sc) => (
+              <span
+                key={sc.source}
+                className="rounded-full bg-chip/80 px-1.5 py-0.5 text-[10px] leading-none text-muted"
+              >
+                {AGGREGATE_SOURCE_NAME[sc.source] ?? sc.source} {sc.br}k
+              </span>
+            ))}
+            <button
+              type="button"
+              className="pointer-events-auto rounded-full bg-accent/15 px-2 py-0.5 text-[10px] leading-none text-accent transition-colors hover:bg-accent/25"
+              onClick={() => setSwitchItem(agg)}
+              data-tv-focusable={isTv ? '' : undefined}
+            >
+              换源
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const listHeader = (count: number, hint?: string) => (
     <div className="flex items-center justify-between px-2 pb-1">
@@ -444,8 +582,8 @@ function MusicPageContent() {
             <TvMusicStage />
           </div>
         )}
-        {/* 标准模式舞台：中央大封面 + 右侧队列/歌词预览（有曲目时才出现） */}
-        <MusicStage />
+        {/* 三模式舞台：standard=中央大封面 / lyric=大歌词 / immersive=全屏页（MusicFullscreen 承担） */}
+        {!isTv && (stageMode === 'lyric' ? <MusicStageLyric /> : <MusicStage />)}
 
         {/* 搜索区 */}
         <div className="flex flex-col gap-2.5">
@@ -558,32 +696,76 @@ function MusicPageContent() {
                       title="搜索你想听的歌"
                       description="同名同歌手自动聚合多个音源，默认选直链最稳的；也可以切到「排行榜」直接听热歌榜。"
                     />
-                    {recommend.length > 0 && (
+                    {recommendState !== 'down' && (
                       <div className="mt-2">
                         <div className="flex items-center justify-between px-1">
-                          <h2 className="text-sm font-semibold text-fg">为你推荐</h2>
-                          <span className="text-xs text-faint">热歌榜</span>
+                          <h2 className="text-sm font-semibold text-fg">推荐</h2>
+                          <div className="flex gap-1">
+                            {RECOMMEND_TABS.map((label, i) => (
+                              <button
+                                key={label}
+                                type="button"
+                                data-tv-focusable={isTv ? '' : undefined}
+                                className={cn(
+                                  'rounded-full px-2.5 py-1 text-xs transition-colors',
+                                  i === recommendTab ? 'bg-accent/15 text-accent' : 'text-faint hover:text-fg'
+                                )}
+                                onClick={() => setRecommendTab(i)}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                        <div className="mt-2 flex gap-3 overflow-x-auto pb-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                          {recommend.slice(0, 20).map((t) => (
-                            <button
-                              key={t.source + ':' + t.id}
-                              type="button"
-                              onClick={() => actions.playTrack(t, recommend)}
-                              className={cn(
-                                'group w-[120px] shrink-0 text-left',
-                                isTv && 'w-[160px]'
-                              )}
-                              data-tv-focusable={isTv ? '' : undefined}
-                            >
-                              <div className="flex aspect-square items-center justify-center overflow-hidden rounded-lg bg-chip transition-transform duration-300 group-hover:scale-105">
-                                <span className="text-2xl text-faint">{(t.artist || []).join('').slice(0, 1) || '♪'}</span>
+                        {recommendState === 'loading' ? (
+                          <div className="mt-2 flex gap-3 overflow-hidden">
+                            {Array.from({ length: 6 }).map((_, i) => (
+                              <div key={i} className="w-[120px] shrink-0 animate-pulse">
+                                <div className="aspect-square rounded-lg bg-chip" />
+                                <div className="mt-1.5 h-3 rounded bg-chip" />
+                                <div className="mt-1 h-2.5 w-2/3 rounded bg-chip" />
                               </div>
-                              <p className="mt-1.5 truncate text-xs font-medium text-fg">{t.name}</p>
-                              <p className="truncate text-[11px] text-faint">{(t.artist || []).join('/')}</p>
-                            </button>
-                          ))}
-                        </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="mt-2 flex gap-3 overflow-x-auto pb-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                            {recommend.slice(0, 20).map((t, i) => (
+                              <button
+                                key={t.source + ':' + t.id}
+                                type="button"
+                                onClick={() => play(t)}
+                                className={cn(
+                                  'group w-[120px] shrink-0 text-left',
+                                  isTv && 'w-[160px]'
+                                )}
+                                data-tv-focusable={isTv ? '' : undefined}
+                              >
+                                <div className="relative flex aspect-square items-center justify-center overflow-hidden rounded-lg bg-chip transition-transform duration-300 group-hover:scale-105">
+                                  {rowCover(t) ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={rowCover(t)}
+                                      alt=""
+                                      loading="lazy"
+                                      className="h-full w-full object-cover"
+                                      onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                    />
+                                  ) : (
+                                    <span className="text-2xl text-faint">{(t.artist || []).join('').slice(0, 1) || '♪'}</span>
+                                  )}
+                                  <span className="absolute left-1.5 top-1.5 rounded bg-black/50 px-1 text-[10px] text-white/90">{i + 1}</span>
+                                </div>
+                                <p className="mt-1.5 truncate text-xs font-medium text-fg">{t.name}</p>
+                                <p className="truncate text-[11px] text-faint">{(t.artist || []).join('/')}</p>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {recommendState === 'down' && (
+                      <div className="mt-2 rounded-xl border border-line bg-surface/60 px-4 py-3 text-center text-xs text-muted">
+                        榜单暂时不可用，稍后再来看看
                       </div>
                     )}
                   </>
@@ -677,7 +859,19 @@ function MusicPageContent() {
             )}
 
             {tab === 'playlists' && (
-              <PlaylistPanel playlists={playlists} onChanged={reloadLocal} onPlay={(pl) => actions.addPlaylist(pl)} />
+              <PlaylistPanel
+                playlists={playlists}
+                onChanged={reloadLocal}
+                onPlay={(pl) => actions.addPlaylist(pl)}
+                onShufflePlay={(pl) => {
+                  const st = useMusicPlayer.getState();
+                  st.setMode('shuffle');
+                  actions.addPlaylist(pl);
+                  toast('随机播放「' + pl.name + '」', 'success');
+                }}
+                onAddCurrent={currentTrack ? () => void addToPlaylistFlow(currentTrack) : undefined}
+                currentTrackName={currentTrack?.name ?? null}
+              />
             )}
           </section>
         </div>
@@ -718,6 +912,34 @@ function MusicPageContent() {
         />
       </div>
 
+      {/* 换源面板：列出聚合命中的所有可用源，点选无缝换源 */}
+      {switchItem && (
+        <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/40 p-4 sm:items-center" onClick={() => setSwitchItem(null)}>
+          <div
+            className="w-full max-w-sm rounded-2xl border border-line bg-surface p-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-sm font-semibold text-fg">选择音源</p>
+            <p className="mt-0.5 truncate text-xs text-muted">{switchItem.title} - {switchItem.artist}</p>
+            <ul className="mt-3 space-y-1.5">
+              {switchItem.sources.map((sc) => (
+                <li key={sc.source + ':' + sc.id}>
+                  <button
+                    type="button"
+                    data-tv-focusable
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-fg transition-colors hover:bg-chip"
+                    onClick={() => switchToSource(switchItem, sc)}
+                  >
+                    <span>{AGGREGATE_SOURCE_NAME[sc.source] ?? sc.source}</span>
+                    <span className="text-xs text-faint">{sc.br}k{sc.duration > 0 ? ' · ' + formatTime(sc.duration) : ''}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
       {/* 渲染期错误兜底：歌词/进度异常只降级成恢复条，不再白屏 */}
       <MusicErrorBoundary label="播放条">
         <MusicPlayerBar />
@@ -733,10 +955,19 @@ function PlaylistPanel({
   playlists,
   onChanged,
   onPlay,
+  onShufflePlay,
+  onAddCurrent,
+  currentTrackName,
 }: {
   playlists: MusicPlaylistEntry[];
   onChanged: () => Promise<void> | void;
   onPlay: (pl: MusicPlaylistEntry) => void;
+  /** 随机播放整个歌单 */
+  onShufflePlay: (pl: MusicPlaylistEntry) => void;
+  /** 把当前正在听的歌加进歌单 */
+  onAddCurrent?: () => void;
+  /** 当前歌名（为空时不显示「添加当前歌」） */
+  currentTrackName?: string | null;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
@@ -831,6 +1062,11 @@ function PlaylistPanel({
     <div className="space-y-2">
       {createRow}
       {importRow}
+      {onAddCurrent && currentTrackName && (
+        <button type="button" data-tv-focusable className="btn-ghost btn-sm w-full" onClick={onAddCurrent}>
+          <PlusCircleIcon className="w-3.5 h-3.5" /> 把当前正在听的「{currentTrackName}」加入第一个歌单
+        </button>
+      )}
     </div>
   );
 
@@ -866,6 +1102,16 @@ function PlaylistPanel({
               onClick={() => onPlay(pl)}
             >
               <PlayIcon className="w-3.5 h-3.5" /> 播放
+            </button>
+            <button
+              type="button"
+              data-tv-focusable
+              className="btn-ghost btn-sm"
+              disabled={pl.tracks.length === 0}
+              onClick={() => onShufflePlay(pl)}
+              title="随机播放"
+            >
+              随机
             </button>
             <button
               type="button"

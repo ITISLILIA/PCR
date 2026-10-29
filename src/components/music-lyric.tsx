@@ -16,11 +16,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import {
   effectivePosition,
+  findActiveLine,
   findActiveWord,
   parseSyncedLyric,
   type LyricSyncMode,
   type SyncedLine,
-} from '@/lib/music/lrc-parse';
+ } from '@/lib/music/lrc-parse';
 
 export type LyricSize = 'normal' | 'large' | 'tv';
 
@@ -32,6 +33,13 @@ const SIZE_CLASS: Record<LyricSize, string> = {
 
 /** 手动滚动后的跟随静默期（ms） */
 const FOLLOW_PAUSE_MS = 4000;
+
+/**
+ * 长歌词窗口化阈值：行数超过它时只渲染 active 附近 ±LYRIC_WINDOW 行，
+ * 其余用同高度占位行撑住滚动条（WebView 渲染进程 OOM 的主要防御）。
+ */
+const LYRIC_WINDOW_LIMIT = 200;
+const LYRIC_WINDOW = 40;
 
 export interface MusicLyricViewProps {
   lrc?: string | null;
@@ -91,16 +99,7 @@ export function MusicLyricView({
   // 校准后的有效播放位置：切歌/暂停/继续/拖动进度都会立刻反映到这里
   const effPosition = effectivePosition(position, offsetMs);
 
-  const active = useMemo(() => {
-    if (lines.length === 0) return -1;
-    if (mode === 'plain') return -1;
-    let idx = -1;
-    for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i].time <= effPosition) idx = i;
-      else break;
-    }
-    return idx;
-  }, [lines, effPosition, mode]);
+  const active = useMemo(() => findActiveLine(synced.lines, effPosition), [synced, effPosition]);
 
   const activeLine = active >= 0 ? lines[active] : undefined;
   const activeWordIndex = mode === 'word' ? findActiveWord(activeLine, effPosition) : -1;
@@ -163,6 +162,13 @@ export function MusicLyricView({
 
   const sizeClass = SIZE_CLASS[size];
 
+  // 长歌词窗口化：>LYRIC_WINDOW_LIMIT 行时只渲染 active±LYRIC_WINDOW 行，其余占位。
+  // 占位行保留同布局高度，使 offsetTop 定位与滚动条长度保持稳定。
+  const windowed = synced.lines.length > LYRIC_WINDOW_LIMIT;
+  const winFrom = windowed ? Math.max(0, active - LYRIC_WINDOW) : 0;
+  const winTo = windowed ? Math.min(synced.lines.length, active + LYRIC_WINDOW + 1) : synced.lines.length;
+  const winLines = windowed ? synced.lines.slice(winFrom, winTo) : synced.lines;
+
   return (
     <div className={cn('flex flex-col', className)}>
       <div
@@ -174,14 +180,18 @@ export function MusicLyricView({
         aria-label="歌词"
         style={{ fontSize: scale === 1 ? undefined : `${scale}rem` }}
       >
-        {lines.map((line, i) => {
-          const isActive = i === active;
-          const distance = i === active ? 0 : Math.abs(i - active);
+        {windowed && winFrom > 0 && (
+          <div aria-hidden className="ms-lyric-ghost" style={{ height: ghostHeight(synced.lines, 0, winFrom) }} />
+        )}
+        {winLines.map((line, i) => {
+          const idx = winFrom + i;
+          const isActive = idx === active;
+          const distance = isActive ? 0 : Math.abs(idx - active);
           const distAttr = distance === 0 ? undefined : distance === 1 ? '1' : distance === 2 ? '2' : 'far';
           const canSeek = mode !== 'plain' && line.time > 0;
           return (
             <p
-              key={i + '-' + line.time}
+              key={idx + '-' + line.time}
               ref={isActive ? activeRef : undefined}
               className={cn('ms-lyric-line leading-relaxed select-none', sizeClass)}
               data-active={isActive ? 'true' : undefined}
@@ -200,10 +210,24 @@ export function MusicLyricView({
             </p>
           );
         })}
+        {windowed && winTo < synced.lines.length && (
+          <div aria-hidden className="ms-lyric-ghost" style={{ height: ghostHeight(synced.lines, winTo, synced.lines.length) }} />
+        )}
       </div>
       {source && <p className="shrink-0 pt-1 text-center text-[11px] opacity-50">歌词来源：{source}</p>}
     </div>
   );
+}
+
+/** 估算未渲染行的总高度（行高 ~1.6em + 译文占位），让滚动条长度保持真实感 */
+function ghostHeight(lines: readonly SyncedLine[], from: number, to: number): number {
+  let h = 0;
+  for (let i = from; i < to; i++) {
+    const line = lines[i];
+    h += (line.text ? Math.max(1, Math.ceil(line.text.length / 24)) : 1) * 1.6;
+    if (line.translation) h += 1.4;
+  }
+  return h;
 }
 
 /**

@@ -453,7 +453,22 @@ export function MusicPlayerBar() {
         onPause={() => useMusicPlayer.setState({ playing: false })}
         onWaiting={() => useMusicPlayer.setState({ buffering: true })}
         onPlaying={() => useMusicPlayer.setState({ buffering: false, playing: true })}
-        onCanPlay={() => useMusicPlayer.setState({ buffering: false })}
+        onCanPlay={(e) => {
+                  const st = useMusicPlayer.getState();
+                  const resumeAt = st.pendingSeek;
+                  useMusicPlayer.setState({ buffering: false });
+                  if (resumeAt != null) {
+                    useMusicPlayer.setState({ pendingSeek: null });
+                    const el = e.currentTarget;
+                    try {
+                      el.currentTime = resumeAt;
+                      st.setTime(resumeAt, st.duration);
+                      if (st.wanting) void el.play().catch(() => {});
+                    } catch {
+                      /* seek 失败不影响播放 */
+                    }
+                  }
+                }}
         onTimeUpdate={(e) => {
           const audio = e.currentTarget;
           const pos = audio.currentTime;
@@ -636,6 +651,17 @@ export function MusicPlayerBar() {
             </IconBtn>
             <IconBtn label="播放队列" onClick={() => setQueueOpen((v) => !v)} tv={isTv} active={queueOpen}>
               <QueueIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} />
+            </IconBtn>
+            <IconBtn
+              label="歌词模式"
+              onClick={() => {
+                const st = useMusicPlayer.getState();
+                st.setStageMode(st.stageMode === 'lyric' ? 'standard' : 'lyric');
+              }}
+              tv={isTv}
+              className="hidden sm:inline-flex"
+            >
+              <LyricIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} />
             </IconBtn>
             <IconBtn label="全屏播放页" onClick={() => useMusicPlayer.setState({ fullscreen: true })} tv={isTv} className="hidden sm:inline-flex">
               <ExpandIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} />

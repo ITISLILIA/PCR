@@ -130,6 +130,10 @@ export function MusicFullscreen() {
   const [syncMode, setSyncMode] = useState<LyricSyncMode>('plain');
   const [strongScrim, setStrongScrim] = useState(false);
   const [audioReactive, setAudioReactive] = useState(false);
+
+  // 沉浸页进度条拖动本地值：拖动期间不被 timeupdate 回滚，松手才真正 seek
+  const [seekValue, setSeekValue] = useState<number | null>(null);
+  const seekDraggingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const audioLevelRef = useRef(0);
@@ -345,10 +349,11 @@ export function MusicFullscreen() {
   }, [open, segment]);
 
   const progressPct = useMemo(() => {
+    const shown = seekValue ?? currentTime;
     const total = duration || track?.duration || 0;
     if (!total) return 0;
-    return Math.min(100, (currentTime / total) * 100);
-  }, [currentTime, duration, track?.duration]);
+    return Math.min(100, (shown / total) * 100);
+  }, [seekValue, currentTime, duration, track?.duration]);
 
   if (!open) return null;
 
@@ -448,10 +453,21 @@ export function MusicFullscreen() {
               min={0}
               max={Math.max(1, duration || track?.duration || 1)}
               step={0.5}
-              value={currentTime}
+              value={seekValue ?? currentTime}
               aria-label="播放进度"
               data-tv-focusable
-              onChange={(e) => onSeek(Number(e.target.value))}
+              onPointerDown={() => {
+                seekDraggingRef.current = true;
+              }}
+              onPointerUp={() => {
+                seekDraggingRef.current = false;
+                setSeekValue(null);
+              }}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setSeekValue(v);
+                if (!seekDraggingRef.current) onSeek(v);
+              }}
               className="ms-range"
               style={{ backgroundSize: progressPct + '% 100%' }}
             />

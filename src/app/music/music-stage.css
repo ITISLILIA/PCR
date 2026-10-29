@@ -579,3 +579,31 @@
   .ms-lyric { scroll-behavior: auto; }
   .ms-lyric-line { transition-duration: 1ms !important; filter: none !important; transform: none !important; }
 }
+
+/* 长歌词窗口化的占位行：无内容，只撑高度 */
+.ms-lyric-ghost {
+  width: 100%;
+  pointer-events: none;
+}
+
+/* ============ 歌词模式舞台（三模式之二：页面内大歌词，非全屏） ============ */
+.ms-stage-lyric {
+  --lyric-bg: rgb(var(--ms-obsidian));
+  background: linear-gradient(180deg, rgb(var(--ms-graphite) / 0.5), transparent 30%);
+}
+.ms-stage-lyric .ms-lyric {
+  margin: 0 auto;
+  max-width: 46rem;
+}
+.ms-stage-lyric .ms-lyric-line {
+  font-size: clamp(1.1rem, 2.2vw, 1.7rem);
+  padding-block: 0.35em;
+}
+.ms-stage-lyric .ms-lyric-line[data-active='true'] {
+  font-size: clamp(1.4rem, 3vw, 2.3rem);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ms-stage-lyric .ms-lyric {
+    scroll-behavior: auto;
+  }
+}

@@ -17,6 +17,7 @@ import type {
   MusicChart,
   MusicDetailResponse,
 } from '@/lib/types';
+import type { AggregateItem } from './aggregate';
 
 /**
  * 音源目录：这里刻意复制「网易云 / Joox / 酷我 / 落雪」四条元数据，而**不从** src/lib/music/sources.ts 引入。
@@ -111,6 +112,16 @@ export const musicApi = {
     if (params.limit) sp.set('limit', String(params.limit));
     if (params.type) sp.set('type', params.type);
     return request<MusicSearchResponse>('/api/music/search?' + sp.toString(), { signal });
+  },
+
+  /** 聚合搜索：并发多源、同名同歌手合并、默认选 br 最高可用源 */
+  aggregate: (params: { q: string; limit?: number }, signal?: AbortSignal) => {
+    const sp = new URLSearchParams({ q: params.q });
+    if (params.limit) sp.set('limit', String(params.limit));
+    return request<{ items: AggregateItem[]; sources: string[]; error?: string; detail?: string }>(
+      '/api/music/aggregate?' + sp.toString(),
+      { signal }
+    );
   },
 
   url: (track: MusicTrack, br = 320, signal?: AbortSignal) => {

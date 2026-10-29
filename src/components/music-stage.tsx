@@ -29,6 +29,8 @@ export function MusicStage() {
   const index = useMusicPlayer((s) => s.index);
   const jumpTo = useMusicPlayer((s) => s.jumpTo);
   const setFullscreen = useMusicPlayer((s) => s.setFullscreen);
+  const stageMode = useMusicPlayer((s) => s.stageMode);
+  const setStageMode = useMusicPlayer((s) => s.setStageMode);
   const cover = trackCoverUrl(track ?? undefined);
 
   // 双缓冲封面：切换时旧图淡出、新图进入，容器尺寸恒定所以布局不跳
@@ -151,9 +153,16 @@ export function MusicStage() {
         <div className="ms-panel">
           <div className="flex items-center justify-between px-3 py-1.5">
             <span className="text-xs opacity-60">接下来播放（{upcoming.length}）</span>
-            <button type="button" className="ms-btn !px-2 !py-0.5" onClick={() => setFullscreen(true)}>
-              沉浸模式
-            </button>
+            <div className="flex items-center gap-1.5">
+              {stageMode !== 'lyric' && (
+                <button type="button" data-tv-focusable className="ms-btn !px-2 !py-0.5" onClick={() => setStageMode('lyric')}>
+                  歌词模式
+                </button>
+              )}
+              <button type="button" data-tv-focusable className="ms-btn !px-2 !py-0.5" onClick={() => setFullscreen(true)}>
+                沉浸模式
+              </button>
+            </div>
           </div>
           <ul className="max-h-40 overflow-y-auto scrollbar-thin px-1 pb-1">
             {upcoming.length === 0 && <li className="px-2 py-3 text-center text-xs opacity-50">队列已播完</li>}
