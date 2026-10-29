@@ -42,12 +42,15 @@ export function SwitchSourceModal({
   currentVodId,
   currentIndex,
   onClose,
+  /** auto（默认）：测速完成后若当前源不可用，自动切到最快可用源；manual：只排序提示，由用户手点 */
+  autoMode = 'auto',
 }: {
   currentTitle: string;
   currentSourceKey: string;
   currentVodId: string;
   currentIndex: number;
   onClose: () => void;
+  autoMode?: 'auto' | 'manual';
 }) {
   const store = useAppStore();
   const router = useRouter();
@@ -213,6 +216,27 @@ export function SwitchSourceModal({
     if (!active) return;
     bar.scrollTo({ left: active.offsetLeft - (bar.clientWidth - active.clientWidth) / 2, behavior: 'smooth' });
   }, [selectedCandidateKey]);
+
+  /**
+   * 自动选最佳源：测速完成后，若「当前正在播的源」实测不可用（详情打不通/无分集），
+   * 直接自动切到最快的可用候选，省去用户手动点选。整个面板生命周期只自动切一次，
+   * 避免自动切换后又一次失败再次触发（新打开的面板才算新一轮）。
+   */
+  const autoSwitchedRef = useRef(false);
+  useEffect(() => {
+    if (autoMode !== 'auto' || phase !== 'done' || autoSwitchedRef.current) return;
+    const current = candidates.find((c) => isCurrentCandidate(c, currentSourceKey, currentVodId));
+    // 当前源不在候选里（其它源都没有同名资源）或当前源可用，不干预
+    if (!current || current.ok) return;
+    const best = candidates
+      .filter((c) => c.ok && (c.episodes ?? 0) > 0 && !isCurrentCandidate(c, currentSourceKey, currentVodId))
+      .sort((a, b) => (a.ms ?? 99999) - (b.ms ?? 99999))[0];
+    if (!best) return;
+    autoSwitchedRef.current = true;
+    toast(`当前源不可用，已自动切换到最快来源（${best.source.name ?? '未知源'}）`, 'success');
+    switchTo(best);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoMode, phase, candidates, currentSourceKey, currentVodId]);
 
   const retest = async (c: Candidate) => {
     const key = candidateKey(c);

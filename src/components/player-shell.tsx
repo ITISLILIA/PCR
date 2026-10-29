@@ -460,12 +460,14 @@ export function PlayerShell({
           break;
         }
         case 'switch-source': {
-          // 覆盖播放开始后的场景：起播失败走 setError 遮罩；
-          // 播放中失败走回调弹换源面板（父级未提供回调时同样 setError）
+          // 播放中失败：提示 + 弹换源面板（父级未提供回调时同样 setError）。
+          // 起播失败：同样弹面板 —— 面板测速后若当前源确实不可用会「自动切换到最快可用源」，
+          // 用户不用手动挨个试源；面板同时保留手动选择能力，覆盖自动切换没命中的场景。
           const message = `${describeHlsError(data.type, data.details)}：${decision.reason}`;
-          if (playbackStartedRef.current) {
-            showHint(message);
-            propsRef.current.onRequestSwitchSource?.(decision.reason);
+          if (propsRef.current.onRequestSwitchSource) {
+            if (playbackStartedRef.current) showHint(message);
+            else setError(`视频加载失败，${message}，正在尝试切换其他视频源…`);
+            propsRef.current.onRequestSwitchSource(decision.reason);
           } else {
             setError(`视频加载失败，${message}，请尝试其他视频源`);
           }
