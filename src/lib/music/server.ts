@@ -392,7 +392,7 @@ export function needsUrlRefresh(result: Pick<MusicUrlResult, 'expiresAt'>, now =
 
 // —— 歌词 ——
 
-export async function fetchMusicLyric(track: Pick<MusicTrack, 'id' | 'lyricId' | 'source'>): Promise<MusicLyric> {
+export async function fetchMusicLyric(track: Pick<MusicTrack, 'id' | 'lyricId' | 'source' | 'name' | 'artist'>): Promise<MusicLyric> {
   const key = 'lyric:' + track.source + ':' + (track.lyricId || track.id);
   const cached = cacheGet<MusicLyric>(miscCache, key);
   if (cached) return cached;
@@ -417,7 +417,7 @@ export async function fetchMusicLyric(track: Pick<MusicTrack, 'id' | 'lyricId' |
 
 /** 供 /api/music/lyric 使用 */
 export async function fetchMusicLyricResponse(
-  track: Pick<MusicTrack, 'id' | 'lyricId' | 'source'>
+  track: Pick<MusicTrack, 'id' | 'lyricId' | 'source' | 'name' | 'artist'>
 ): Promise<MusicLyricResponse> {
   try {
     const lyric = await fetchMusicLyric(track);

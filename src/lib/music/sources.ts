@@ -317,7 +317,7 @@ export interface MusicAdapter {
   /** 取播放直链（未做探测校验，由 server.ts 统一校验） */
   resolveUrl(track: Pick<MusicTrack, 'id' | 'urlId' | 'source' | 'name' | 'artist'>, br: number): Promise<MusicUrlResult>;
   /** 取歌词 */
-  lyric(track: Pick<MusicTrack, 'id' | 'lyricId' | 'source'>): Promise<MusicLyric>;
+  lyric(track: Pick<MusicTrack, 'id' | 'lyricId' | 'source' | 'name' | 'artist'>): Promise<MusicLyric>;
   /** 封面地址：能给现成 URL 就直接给，否则给出待解析的 picId */
   pic(picId: string, size?: number): PicSpec;
 }
@@ -549,6 +549,8 @@ interface OiapiTrack {
 /** OIAPI 一次只回一条；搜索时并发取前 N 个序号（实测 n=1..5 共 1.5s） */
 const LUOXUE_PROBE_SLOTS = 5;
 const LUOXUE_TIMEOUT_MS = 15000;
+/** 溯音 OIAPI 站点根（酷狗歌词 Kggc 等其它端点也挂在这里） */
+const OIAPI_ROOT = 'https://oiapi.net';
 
 async function oiapiFetch(n: number, msg: string, br: string): Promise<OiapiTrack | null> {
   const sp = new URLSearchParams({ msg, n: String(n), br });
@@ -606,7 +608,8 @@ async function luoxueSearch(keyword: string, limit: number): Promise<MusicTrack[
       picId: raw.picture ? String(raw.picture) : undefined,
       // urlId 存「id|歌名|歌手」：取链必须按关键词重查（OIAPI 不支持按 id 反查）
       urlId: [id, name, asArtistList(raw.singer)[0] || ''].join('|'),
-      lyricId: '',
+      // lyricId 存「歌名|首歌手」：落雪无歌词通道，取词时用酷狗歌词 API 按关键词搜
+      lyricId: [name, asArtistList(raw.singer)[0] || ''].join('|'),
       duration: typeof raw.time === 'number' ? raw.time : parseFloat(String(raw.time || 0)) || 0,
     });
     if (out.length >= cap) break;
@@ -627,12 +630,37 @@ async function luoxueUrl(urlId: string, br: number, fallback?: { name?: string; 
   return { url: hit.url, br: Math.round(parseFloat(String(hit.bitrate || br)) || br) };
 }
 
+/**
+ * 酷狗歌词（溯音 OIAPI Kggc）：按「歌名 歌手」搜索，code=1 时 message 就是 LRC 文本。
+ * 给落雪等无歌词通道兜底；失败静默返回空对象（前端走无词降级）。
+ */
+export async function kugcLyric(lyricId: string | undefined, name?: string, artist?: string): Promise<MusicLyric> {
+  // lyricId 是 luoxueSearch 存的「歌名|首歌手」；裸 track（重建）用 name/artist 兜底
+  const [lidName, lidArtist] = lyricId && lyricId.includes('|') ? lyricId.split('|') : [lyricId || '', ''];
+  const keyword = [lidName || name, lidArtist || artist].filter(Boolean).join(' ').trim();
+  if (!keyword) return {};
+  try {
+    const sp = new URLSearchParams({ msg: keyword, n: '1', type: 'json' });
+    const data = await upstreamJson<{ code?: number; message?: string }>(
+      OIAPI_ROOT + '/api/Kggc?' + sp.toString(),
+      {},
+      LUOXUE_TIMEOUT_MS
+    );
+    const lrc = typeof data?.message === 'string' ? data.message.replace(/^\uFEFF/, '') : '';
+    // 正常 LRC 至少含一行 [mm:ss] 时间标签（头部可能是 [id:]/[ar:] 等元数据标签）；错误文案不含 → 视为无词
+    if (data?.code === 1 && /^\[\d{1,2}:\d{2}/m.test(lrc)) return { lrc };
+    return {};
+  } catch {
+    return {};
+  }
+}
+
 export const luoxueAdapter: MusicAdapter = {
   key: 'luoxue',
   search: ({ keyword, limit }) => luoxueSearch(keyword, limit),
   resolveUrl: ({ urlId, id, name, artist }, br) => luoxueUrl(urlId || id, br, { name, artist: artist?.[0] }),
-  // OIAPI 无歌词接口（m.kuwo.cn 对数字 rid 不可用）→ 返回空，前端走无词降级
-  lyric: () => Promise.resolve({}),
+  // 落雪本身无歌词通道 → 借溯音 OIAPI 的「酷狗歌词」按歌名+歌手搜（实测稻香/酸橙色信笺均命中）
+  lyric: ({ lyricId, name, artist }) => kugcLyric(lyricId, name, artist?.[0]),
   pic: (picId) => (picId ? { url: picId } : null),
 };
 

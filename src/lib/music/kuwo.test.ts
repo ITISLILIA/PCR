@@ -162,7 +162,7 @@ describe('kuwo 歌词：lrclist → MusicLyric', () => {
         },
       })
     );
-    const r = await kuwoAdapter.lyric({ id: 'r-1', lyricId: 'r-1', source: 'kuwo' });
+    const r = await kuwoAdapter.lyric({ id: 'r-1', lyricId: 'r-1', source: 'kuwo', name: '测试歌', artist: ['测试歌手'] });
     expect(typeof r.lrc).toBe('string');
     const lrc = r.lrc || '';
     expect(lrc).toContain('[00:00.00]作词 : 黄家驹');
@@ -182,13 +182,13 @@ describe('kuwo 歌词：lrclist → MusicLyric', () => {
 
   it('lrclist 为空时返回空 MusicLyric', async () => {
     mockedFetch.mockResolvedValueOnce(jsonResponse({ data: { lrclist: [] } }));
-    const r = await kuwoAdapter.lyric({ id: 'r-2', lyricId: 'r-2', source: 'kuwo' });
+    const r = await kuwoAdapter.lyric({ id: 'r-2', lyricId: 'r-2', source: 'kuwo', name: '测试歌', artist: ['测试歌手'] });
     expect(r.lrc).toBeUndefined();
   });
 
   it('返回结构缺 lrclist 时返回空 MusicLyric 而非抛错', async () => {
     mockedFetch.mockResolvedValueOnce(jsonResponse({}));
-    const r = await kuwoAdapter.lyric({ id: 'r-3', lyricId: 'r-3', source: 'kuwo' });
+    const r = await kuwoAdapter.lyric({ id: 'r-3', lyricId: 'r-3', source: 'kuwo', name: '测试歌', artist: ['测试歌手'] });
     expect(r.lrc).toBeUndefined();
     expect(r.tlyric).toBeUndefined();
   });
