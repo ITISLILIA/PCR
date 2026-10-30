@@ -166,7 +166,9 @@ describe('resolveMusicUrl 缓存与降级', () => {
   });
 
   it('全部候选失败时返回中文 error 且不抛错（HTTP 层仍是 200 的依据）', async () => {
-    mockedFetch.mockResolvedValue(jsonResponse({ url: '', detail: '版权受限' }));
+    // 必须每次新建 Response：body 只能读一次，复用同一个对象会让第二次 res.json() 抛
+    // 「Body is unusable」，把「解析失败」误当成「候选全部失败」，掩盖真实分支。
+    mockedFetch.mockImplementation(async () => jsonResponse({ url: '', detail: '版权受限' }));
     const r = await resolveMusicUrl({ track: track(), crossSource: false });
     expect(r.url).toBeUndefined();
     expect(r.error).toContain('暂无可用播放地址');

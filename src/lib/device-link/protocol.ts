@@ -49,6 +49,25 @@ export interface PushMediaPayload {
   artist?: string;
 }
 
+/**
+ * 文件到达通知：**只带元数据**（文件名/大小/发件人），文件本体走独立的
+ * /api/device/file/* 端点（裸 body 流式）。这样队列仍是小 JSON，
+ * 电视端能立刻弹提示，也不会把 base64 塞进轮询响应。
+ */
+export interface IncomingFileMeta {
+  /** 服务器生成的传输 id（下载时用它） */
+  id: string;
+  /** 消毒后的展示文件名 */
+  fileName: string;
+  /** 字节数 */
+  size: number;
+  mime: string;
+  /** 发件人设备名（快照） */
+  fromName: string;
+  /** 服务器上的 sha256，电视端下载后可用于校验 */
+  sha256?: string;
+}
+
 /** controller → receiver 的全部命令。type 判别 */
 export type DeviceCommand =
   | { type: 'remote-key'; key: RemoteKeyName; longPress?: boolean }
@@ -56,6 +75,7 @@ export type DeviceCommand =
   | { type: 'scroll'; dx: number; dy: number }
   | { type: 'text'; text: string }
   | { type: 'push-media'; media: PushMediaPayload }
+  | { type: 'file-arrived'; file: IncomingFileMeta }
   | { type: 'pair-accept'; from: string };
 
 /** 队列里的一条命令：带 id（幂等）与发件人 */

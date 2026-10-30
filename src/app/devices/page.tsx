@@ -7,7 +7,8 @@
  * - 设备列表：3s 轮询 /api/device/list，点 receiver 进入遥控界面（选中存 state，
  *   配对由服务端 send 自动完成，无额外确认步骤）。
  * - 遥控界面：方向十字盘 + OK/返回/菜单/Home + 音量/静音 + 播放控制；
- *   触控板（相对移动映射 pointer，tap=click）；文本输入发送；推送按钮占位。
+ *   触控板（相对移动映射 pointer，tap=click）；文本输入发送；推送当前页面媒体
+ *   （音乐读 player-store/本地镜像，视频读最近观看记录，见 push-media-panel.tsx）。
  *
  * 长按：pointerdown 500ms 后以 300ms 间隔重复发送（longPress:true），
  * pointerup / pointerleave / pointercancel 停止。
@@ -28,6 +29,8 @@ import {
   type DeviceInfo,
   type RemoteKeyName,
 } from '@/lib/device-link/protocol';
+import { DeviceFilePanel } from './device-file-panel';
+import { PushMediaPanel } from './push-media-panel';
 // 图标：项目未依赖 lucide-react，用内联 SVG（与 music-icons 同思路），避免新增依赖
 type IconProps = { className?: string };
 const I = ({ d, className, extra }: { d: string; className?: string; extra?: React.ReactNode }) => (
@@ -54,6 +57,7 @@ const Rewind = (p: IconProps) => <I {...p} d="m21 5-8 7 8 7V5Z" extra={<path d="
 const Square = (p: IconProps) => <I {...p} d="M5 5h14v14H5V5Z" />;
 const Send = (p: IconProps) => <I {...p} d="m22 2-11 11" extra={<path d="M22 2 15 22l-4-9-9-4 20-7Z" />} />;
 const MonitorSmartphone = (p: IconProps) => <I {...p} d="M2 4h16v10H2z" extra={<path d="M8 18h4M12 14v4M18 8h4v12h-6" />} />;
+const FolderIcon = (p: IconProps) => <I {...p} d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />;
 
 /** 长按重复发送的参数 */
 const LONG_PRESS_DELAY_MS = 500;
@@ -139,6 +143,7 @@ export default function DevicesPage() {
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [target, setTarget] = useState<DeviceInfo | null>(null);
   const [text, setText] = useState('');
+  const [filesOpen, setFilesOpen] = useState(false);
   const startedRef = useRef(false);
 
   // 进入页面：注册 controller + 心跳
@@ -217,7 +222,22 @@ export default function DevicesPage() {
             </div>
           </section>
         ) : (
-          <RemotePanel my={my} target={target} onBack={() => setTarget(null)} text={text} setText={setText} />
+          <RemotePanel
+            my={my}
+            target={target}
+            onBack={() => setTarget(null)}
+            text={text}
+            setText={setText}
+            onOpenFiles={() => setFilesOpen(true)}
+          />
+        )}
+        {target && (
+          <DeviceFilePanel
+            open={filesOpen}
+            my={my}
+            target={target}
+            onClose={() => setFilesOpen(false)}
+          />
         )}
       </main>
       <SiteFooter />
@@ -232,12 +252,14 @@ function RemotePanel({
   onBack,
   text,
   setText,
+  onOpenFiles,
 }: {
   my: LocalDevice | null;
   target: DeviceInfo;
   onBack: () => void;
   text: string;
   setText: (v: string) => void;
+  onOpenFiles: () => void;
 }) {
   const from = my?.id ?? null;
   const to = target.id;
@@ -325,7 +347,17 @@ function RemotePanel({
         >
           ← 换设备
         </button>
-        <h1 className="text-lg font-semibold text-content truncate">遥控：{target.name}</h1>
+        <h1 className="flex-1 text-lg font-semibold text-content truncate">遥控：{target.name}</h1>
+        <button
+          type="button"
+          data-tv-focusable
+          onClick={onOpenFiles}
+          aria-label="打开文件互传"
+          className="shrink-0 px-3 py-1.5 rounded-lg bg-accent text-white text-sm flex items-center gap-1"
+        >
+          <FolderIcon className="w-4 h-4" />
+          文件互传
+        </button>
       </div>
 
       {/* 触控板 */}
@@ -403,17 +435,8 @@ function RemotePanel({
         </button>
       </div>
 
-      {/* 推送占位：第一期不做媒体抓取，pushMedia 函数已导出备用 */}
-      <div className="max-w-md mx-auto">
-        <button
-          type="button"
-          disabled
-          title="即将支持：把当前页面正在看的影片/歌曲推送到电视"
-          className="w-full h-10 rounded-lg bg-surface border border-dashed border-line text-sm text-muted"
-        >
-          推送当前页面媒体（即将推出）
-        </button>
-      </div>
+      {/* 推送当前页面媒体：真实读取「正在听的歌 / 最近在看的影片」，拿不到就禁用并写明原因 */}
+      <PushMediaPanel my={my} target={target} />
     </section>
   );
 }

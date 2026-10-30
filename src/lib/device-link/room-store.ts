@@ -101,6 +101,16 @@ export function listDevices(viewerId: string): DeviceInfo[] {
   return out.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
 }
 
+/**
+ * 读取单个设备（先惰性 sweep，online 才是最新状态）。
+ * 文件互传端点用它校验「接收方存在且在线」，不存在返回 null。
+ */
+export function getDevice(id: string): DeviceInfo | null {
+  sweep();
+  const rec = store().devices.get(String(id || ''));
+  return rec ? publicOf(rec) : null;
+}
+
 /** 手机点击设备名 → 配对（双向写入 paired） */
 export function pairDevices(aId: string, bId: string): boolean {
   const s = store();

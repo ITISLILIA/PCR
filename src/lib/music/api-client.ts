@@ -16,6 +16,7 @@ import type {
   MusicSearchResponse,
   MusicChart,
   MusicDetailResponse,
+  MusicPlaylist,
 } from '@/lib/types';
 import type { AggregateItem } from './aggregate';
 
@@ -159,7 +160,35 @@ export const musicApi = {
     if (params.source) sp.set('source', params.source);
     return request<MusicDetailResponse>('/api/music/detail?' + sp.toString(), { signal });
   },
+
+  /**
+   * 平台推荐歌单（封面 + 歌单名 + 曲目数）。
+   * 服务端拿不到时返回 { playlists: [], error }，前端渲染「暂无推荐」+ 重试，绝不编造。
+   */
+  recommendedPlaylists: (
+    params: { limit?: number; refresh?: boolean } = {},
+    signal?: AbortSignal
+  ) => {
+    const sp = new URLSearchParams();
+    if (params.limit) sp.set('limit', String(params.limit));
+    if (params.refresh) sp.set('refresh', '1');
+    const qs = sp.toString();
+    return request<MusicRecommendPlaylistsResponse>('/api/music/playlists' + (qs ? '?' + qs : ''), { signal });
+  },
 };
+
+/** /api/music/playlists 响应：playlists 可能为空数组（此时 error 说明原因） */
+export interface MusicRecommendPlaylistsResponse {
+  playlists: MusicPlaylist[];
+  total?: number;
+  /** 服务端抓取耗时（ms） */
+  ms?: number;
+  /** 主通道挂了、用了备用通道 */
+  fallback?: boolean;
+  /** 慢网兜底：给的是上次缓存 */
+  stale?: boolean;
+  error?: string;
+}
 
 /** 封面地址：统一走内置代理（126.net 有 Referer 校验），失败由 SmartImage 回退直连 */
 export function coverProxyUrl(url: string | undefined | null): string | undefined {

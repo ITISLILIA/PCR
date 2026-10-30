@@ -21,6 +21,7 @@ import { MusicErrorBoundary } from '@/components/music-error-boundary';
 import { MusicStage } from '@/components/music-stage';
 import { MusicStageLyric } from '@/components/music-stage-lyric';
 import { MusicTrackRow, rowCover } from '@/components/music-track-row';
+import { RecommendPlaylists } from '@/components/music-recommend-playlists';
 import { PartyPanel } from '@/components/party-panel';
 import dynamic from 'next/dynamic';
 // TV 大屏舞台按需加载：只在电视视口下渲染，普通浏览器不下载这块 chunk
@@ -60,7 +61,7 @@ import { parseShareLink } from '@/lib/music/share-link';
 import { PlayIcon, PlusCircleIcon, SearchIcon, TrashIcon } from '@/components/music-icons';
 import './music-stage.css';
 
-type Tab = 'search' | 'charts' | 'favorites' | 'history' | 'playlists';
+type Tab = 'search' | 'charts' | 'recommend' | 'favorites' | 'history' | 'playlists';
 
 /** 聚合搜索的音源参与顺序（= 默认播放源优先级，kuwo 直链最稳） */
 const SEARCH_AGGREGATE_SOURCES: MusicSourceKey[] = ['kuwo', 'luoxue', 'netease', 'joox'];
@@ -68,9 +69,15 @@ const SEARCH_AGGREGATE_SOURCES: MusicSourceKey[] = ['kuwo', 'luoxue', 'netease',
 /** 推荐区榜单 tab（netease 热歌/新歌/飙升/原创，顺序对应 charts 返回） */
 const RECOMMEND_TABS = ['热歌', '新歌', '飙升', '原创'] as const;
 
+/**
+ * Tab 顺序：搜索 → 排行榜 → 推荐歌单 → 收藏 → 最近 → 我的歌单。
+ * 「推荐歌单」是**平台**推荐（封面 + 名称 + 曲目数，点开看曲目、整单播放、收藏），
+ * 与「为你推荐」（歌曲榜单）、「我的歌单」（用户自建）是三样不同的东西，别混。
+ */
 const TABS: { key: Tab; label: string }[] = [
   { key: 'search', label: '搜索' },
   { key: 'charts', label: '排行榜' },
+  { key: 'recommend', label: '推荐歌单' },
   { key: 'favorites', label: '我的收藏' },
   { key: 'history', label: '最近播放' },
   { key: 'playlists', label: '我的歌单' },
@@ -771,6 +778,10 @@ function MusicPageContent() {
                         榜单暂时不可用，稍后再来看看
                       </div>
                     )}
+                    {/* 首屏也给「推荐歌单」一个入口（Tab 外的第二发现路径） */}
+                    <div className="mt-4">
+                      <RecommendPlaylists />
+                    </div>
                   </>
                 )}
               </>
@@ -800,6 +811,17 @@ function MusicPageContent() {
                   </>
                 )}
               </>
+            )}
+
+            {tab === 'recommend' && (
+              // 平台推荐歌单：入口默认就在 Tab 上；这里再给一个说明，
+              // 避免与上面「为你推荐」（歌曲榜单）混淆
+              <div className="space-y-3">
+                <p className="px-1 text-xs text-faint">
+                  平台推荐歌单：点卡片看曲目，可整单播放或收藏。想要单曲榜单请到上方「推荐」区。
+                </p>
+                <RecommendPlaylists />
+              </div>
             )}
 
             {tab === 'favorites' && (

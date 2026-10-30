@@ -96,7 +96,11 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
           <div className="flex-1 sm:hidden" />
 
-          <nav className="flex items-center gap-1 ml-auto">
+          {/* 窄屏防溢出：原本 6 个文字链接 + 主题 + 3 个图标按钮在 360px 下会顶到 452px，
+              把整页撑出横向滚动条（/live、/devices 实测 clientWidth 360 / scrollWidth 452）。
+              做法：允许换行、并让"观看历史/下载/设置"三个次要图标在 <sm 时隐藏
+              （它们都能从底部/侧栏或设置里进入），保住主导航与搜索框不互相挤压。 */}
+          <nav className="flex flex-wrap items-center gap-1 ml-auto min-w-0">
             <HeaderLink href="/music" active={pathname.startsWith('/music')}>
               听歌
             </HeaderLink>
@@ -116,10 +120,10 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               关于
             </HeaderLink>
             <ThemeToggle />
-            <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
+            <IconButton label="观看历史" onClick={() => setHistoryOpen(true)} className="hidden sm:inline-flex">
               <Icon name="clock" />
             </IconButton>
-            <IconButton label="下载管理" onClick={requestShowDownloadManager}>
+            <IconButton label="下载管理" onClick={requestShowDownloadManager} className="hidden sm:inline-flex">
               <Icon name="download" />
             </IconButton>
             <IconButton label="设置" onClick={() => setSettingsOpen(true)}>
@@ -149,10 +153,21 @@ function HeaderLink({ href, active, children }: { href: string; active: boolean;
   );
 }
 
-function IconButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+function IconButton({
+  label,
+  onClick,
+  children,
+  className,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+  /** 允许调用方追加布局类（例如窄屏隐藏次要图标：hidden sm:inline-flex） */
+  className?: string;
+}) {
   return (
     <button
-      className="p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+      className={cn('p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors', className)}
       title={label}
       aria-label={label}
       onClick={onClick}

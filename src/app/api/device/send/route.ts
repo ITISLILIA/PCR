@@ -48,6 +48,25 @@ function parseCommand(raw: unknown): DeviceCommand | null {
       };
       return { type: 'push-media', media };
     }
+    case 'file-arrived': {
+      const f = c.file as Record<string, unknown> | undefined;
+      if (!f || typeof f !== 'object') return null;
+      if (typeof f.id !== 'string' || !f.id) return null;
+      if (typeof f.fileName !== 'string' || !f.fileName) return null;
+      const size = Number(f.size);
+      if (!Number.isFinite(size) || size < 0) return null;
+      return {
+        type: 'file-arrived',
+        file: {
+          id: f.id,
+          fileName: String(f.fileName).slice(0, 200),
+          size,
+          mime: typeof f.mime === 'string' ? f.mime.slice(0, 120) : 'application/octet-stream',
+          fromName: typeof f.fromName === 'string' ? f.fromName.slice(0, 40) : '设备',
+          sha256: typeof f.sha256 === 'string' ? f.sha256.slice(0, 64) : undefined,
+        },
+      };
+    }
     case 'pair-accept':
       if (typeof c.from === 'string' && c.from) return { type: 'pair-accept', from: c.from };
       return null;

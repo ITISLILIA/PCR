@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { cn, formatTime } from '@/lib/utils';
 import { musicApi, trackCoverUrl, coverProxyUrl, MusicApiError } from '@/lib/music/api-client';
 import { useMusicPlayer } from '@/lib/music/player-store';
+import { musicSnapshotOf, saveNowPlayingSnapshot } from '@/lib/music/now-playing';
 import {
   beginRefresh,
   endRefresh,
@@ -237,6 +238,18 @@ export function MusicPlayerBar() {
     // 只在直链变化时下发一次，避免进度更新时反复调用原生层
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src]);
+
+  /**
+   * 「最近播放」镜像：写 localStorage 供遥控页（/devices）推送当前媒体时读取。
+   *
+   * 为什么要镜像：player-store 只是内存态，SPA 内从 /music 跳到 /devices 还在，
+   * 但用户直接刷新 /devices 或从书签打开就没了。这里在曲目变化时落一份，
+   * 遥控页读取时按 12h TTL 判新鲜度（见 src/lib/music/now-playing.ts）。
+   * 写失败（隐私模式）静默——镜像只是兜底，不能影响播放。
+   */
+  useEffect(() => {
+    saveNowPlayingSnapshot(musicSnapshotOf(track));
+  }, [track]);
 
   // MediaSession：锁屏 / 耳机线控 / 通知栏
   useEffect(() => {
