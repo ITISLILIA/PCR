@@ -39,7 +39,7 @@ import { builtinMusicSources } from './source-registry';
 /** 内部音源枚举：与 MusicTrack.source 一致 */
 export type MusicSourceKey = 'netease' | 'joox' | 'kuwo' | 'luoxue';
 
-export const MUSIC_SOURCE_KEYS: readonly MusicSourceKey[] = ['netease', 'joox', 'kuwo', 'luoxue'] as const;
+export const MUSIC_SOURCE_KEYS: readonly MusicSourceKey[] = ['netease'] as const;
 
 export interface MusicSourceMeta {
   key: MusicSourceKey;
