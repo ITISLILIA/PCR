@@ -4,13 +4,14 @@
  * - 加解密见 ./flymusics-crypto（自定义 Base32 + AES-256-CBC + HMAC-SHA256 私有协议）。
  * - 上游请求走 src/lib/fetch-utils 的 fetchUpstream：带 SSRF 校验 + 安全跳转 + 超时，
  *   请求头按 tools/fly.js 的 postFly（Origin/Referer 指向 videox.bfmzdx.cn 前端站）。
- * - 仅支持 detail（按 id 取片）；搜索走 search_batch_* + proof 协议，本次不实现（TODO）。
+ * - detail 走本文件；搜索走 ./flymusics-search 的 search_batch_* + proof 协议（已实现）。
  * - main 源 vod_play_url 是官方平台播放页（非 m3u8），需要解析层才能播（本次不接，只标注）；
  *   backup 源是标准 m3u8 直链，可直接播。
  */
 import { fetchUpstream } from '@/lib/fetch-utils';
 import type { VideoDetail } from '@/lib/types';
 import { decryptApiPayload, encryptApiPayload } from './flymusics-crypto';
+import { isFlyRetryable } from './flymusics-search';
 import { extractEpisodesWithPlatform, type EpisodeWithPlatform } from './flymusics-episodes';
 
 export type FlySource = 'main' | 'backup';
@@ -58,28 +59,47 @@ function str(v: unknown): string | undefined {
 /**
  * 按 id 取片详情。
  * 返回 LibreTV VideoDetail（episodes 为分集直链）；失败时返回 null 并由调用方给中文错误。
- * TODO: 搜索接口（search_batch_open → search_batch_part(带 proof) → search_batch_poll）暂未实现。
+ * 搜索（search_batch_* + proof）见 ./flymusics-search。
  */
 export async function fetchFlyDetail(
   source: FlySource,
   ids: string
 ): Promise<FlyDetailResult | null> {
-  const body = encryptApiPayload({ action: 'detail', source, ids });
-  const res = await fetchUpstream(FLY_ENDPOINT, {
-    method: 'POST',
-    headers: flyRequestHeaders(),
-    body,
-    timeoutMs: 15000,
-  });
-  if (!res.ok) {
-    throw new Error(`上游请求失败: HTTP ${res.status}`);
-  }
-  const raw = await res.text();
+  // 与搜索共用同一套重试：上游对短时间重复请求会回 522（软限流），
+  // 且实测存在偶发 fetch failed 的网络瞬断。detail 此前完全没有重试，
+  // 导致「搜到了片、点进去却 502」——必须和 search 一视同仁。
+  const delays = [600, 1800];
   let payload: unknown;
-  try {
-    payload = decryptApiPayload(raw);
-  } catch {
-    throw new Error('响应解密失败（协议版本或 MAC 校验不通过）');
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    try {
+      const body = encryptApiPayload({ action: 'detail', source, ids });
+      const res = await fetchUpstream(FLY_ENDPOINT, {
+        method: 'POST',
+        headers: flyRequestHeaders(),
+        body,
+        timeoutMs: 15000,
+      });
+      if (!res.ok) {
+        const err = new Error(`上游请求失败: HTTP ${res.status}`) as Error & { status?: number };
+        err.status = res.status;
+        throw err;
+      }
+      const raw = await res.text();
+      try {
+        payload = decryptApiPayload(raw);
+      } catch {
+        throw new Error('响应解密失败（协议版本或 MAC 校验不通过）');
+      }
+      break;
+    } catch (e) {
+      lastErr = e;
+      if (attempt < delays.length && isFlyRetryable(e)) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+        continue;
+      }
+      throw lastErr;
+    }
   }
   const list = (payload as { list?: unknown })?.list;
   if (!Array.isArray(list) || list.length === 0) return null;

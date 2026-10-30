@@ -77,21 +77,46 @@ export async function GET(req: Request) {
         // 否则 30 集番剧会串行卡满 60s 死线（实测）。超预算的集保留原始页面 url（前端可换源）。
         const RESOLVE_BUDGET_MS = 25_000;
         const deadline = Date.now() + RESOLVE_BUDGET_MS;
-        const resolved = await Promise.all(
+        // 逐集记录解析结果。此前只算一个 anyResolved 汇总布尔：
+        // 整部片只要有一集成功就算「可播」，一集没成就整部判「不可播」被前端剔掉——
+        // 用户看到的就是「搜到了这部片，但可选源里没有」。现在把每集的真实状态带出去，
+        // 前端能区分「可播 / 需解析 / 解析失败」，而不是二选一。
+        const states = await Promise.all(
           flyDetail.episodePlatforms.map(async (ep) => {
             const remain = deadline - Date.now();
-            if (remain <= 2_000) return ep.url; // 预算耗尽：保留原 url，不再发起新解析
+            if (remain <= 2_000) {
+              // 预算耗尽：保留原 url，标记为未解析（不是失败，下次重试可能成功）
+              return { url: ep.url, state: 'unresolved' as const };
+            }
             try {
               const r = await resolveOfficialPageToM3u8(ep.url, ep.platform);
-              return r ? r.m3u8Url : ep.url;
+              return r
+                ? { url: r.m3u8Url, state: 'ok' as const }
+                : { url: ep.url, state: 'failed' as const };
             } catch {
-              return ep.url;
+              return { url: ep.url, state: 'failed' as const };
             }
           })
         );
-        const anyResolved = resolved.some((u, i) => u !== flyDetail.episodes[i]);
+        const resolved = states.map((s) => s.url);
+        const anyResolved = states.some((s) => s.state === 'ok');
         flyDetail.episodes = resolved;
-        (flyDetail as VideoDetail & { parseRequired?: boolean }).parseRequired = !anyResolved;
+        const enriched = flyDetail as VideoDetail & {
+          parseRequired?: boolean;
+          episodeParseState?: string[];
+          /** 解析失败集中在哪些平台 —— 前端用来给出「该平台解析服务不可用」的具体说明 */
+          unresolvedPlatforms?: string[];
+        };
+        enriched.parseRequired = !anyResolved;
+        enriched.episodeParseState = states.map((s) => s.state);
+        const badPlatforms = new Set<string>();
+        states.forEach((s, i) => {
+          if (s.state === 'failed') {
+            const p = flyDetail.episodePlatforms[i]?.platform;
+            if (p) badPlatforms.add(p);
+          }
+        });
+        enriched.unresolvedPlatforms = [...badPlatforms];
       }
       setCache(flyCacheKey, flyDetail, DETAIL_CACHE_TTL);
       return NextResponse.json(flyDetail);

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
-import { flyIndexAvailable, searchFlyIndex } from '@/lib/source/flymusics-index';
+import { runSearchBatch } from '@/lib/source/flymusics-search';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
 
@@ -63,29 +63,41 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
     ...outcome,
     ms: Date.now() - start,
   });
-  // 小北源（flymusics）：上游 search_batch proof 协议未破解，改用本地索引搜索
-  // （data/fly-index.json 由 tools/fly-index-builder.mjs 爬取；索引缺失时按不可用降级）
+  // 小北源（flymusics）：search_batch proof 协议已于 2026-10-30 完全跑通，
+  // 直连上游搜索（open -> 三个 part 并发 proof -> poll），不再依赖本地索引兜底。
+  // source.url 形如 flymusics:main / flymusics:backup，决定聚合结果里取哪一路源。
   if (source.url.startsWith('flymusics:')) {
-    if (!flyIndexAvailable()) {
-      return { sourceKey: source.key, ok: false, error: '小北源索引尚未就绪，暂不可搜', list: [], ms: 0 };
-    }
-    const hits = searchFlyIndex(wd, 30);
-    return finish({
-      sourceKey: source.key,
-      ok: true,
-      list: hits.map((h) => ({
+    try {
+      const want = source.url.slice('flymusics:'.length);
+      let list: Record<string, unknown>[] = [];
+      await runSearchBatch(wd, (hit) => {
+        const wantSource = want === 'backup' || want === 'quark' ? want : 'main';
+        if (hit.source === wantSource) list = hit.list;
+      });
+      return finish({
         sourceKey: source.key,
-        sourceName: source.name,
-        vodId: h.vodId,
-        name: h.name,
-        pic: h.pic,
-        typeName: h.typeName,
-        year: h.year,
-        remarks: h.remarks,
-        sourceUrl: source.url,
-        isAdult: source.isAdult,
-      })),
-    });
+        ok: true,
+        list: list.slice(0, 30).map((v) => ({
+          sourceKey: source.key,
+          sourceName: source.name,
+          vodId: String(v.vod_id ?? ''),
+          name: String(v.vod_name ?? ''),
+          pic: typeof v.vod_pic === 'string' ? v.vod_pic : '',
+          typeName: typeof v.type_name === 'string' ? v.type_name : '',
+          year: typeof v.vod_year === 'string' ? v.vod_year : '',
+          remarks: typeof v.vod_remarks === 'string' ? v.vod_remarks : '',
+          sourceUrl: source.url,
+          isAdult: source.isAdult,
+        })),
+      });
+    } catch (e) {
+      return finish({
+        sourceKey: source.key,
+        ok: false,
+        list: [],
+        error: e instanceof Error ? e.message : '小北源搜索失败',
+      });
+    }
   }
 
   if (!/^https?:\/\//.test(source.url || '')) {
