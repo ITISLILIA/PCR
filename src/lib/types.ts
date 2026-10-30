@@ -226,7 +226,7 @@ export interface SubscriptionParseStats {
 /**
  * 远程订阅解析结果。
  * `sources` 为点播源（Apple CMS 采集站），`liveSources` 为直播源（M3U + 可选 EPG）。
- * 兼容三种订阅格式：LibreTV-SourceList JSON、TVBOX 配置 JSON（`sites` / `lives`）、
+ * 兼容三种订阅格式：PCR-SourceList JSON、TVBOX 配置 JSON（`sites` / `lives`）、
  * 接口目录（裸数组 `{name, baseUrl, enabled}`，仅点播）。
  * 老格式订阅只有 `sources`，此时 `liveSources` 为空数组。
  */

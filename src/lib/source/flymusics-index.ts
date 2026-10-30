@@ -34,7 +34,7 @@ interface FlyIndex {
   items: FlyIndexItem[];
 }
 
-/** 索引文件路径（相对 LibreTV 工作目录；standalone 打包时位于 .next/standalone/data） */
+/** 索引文件路径（相对 PCR 工作目录；standalone 打包时位于 .next/standalone/data） */
 function indexPaths(): string[] {
   const cwd = process.cwd();
   return [

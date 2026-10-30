@@ -1,7 +1,7 @@
 /**
  * flymusics 加密私有协议（videoapi.flymusics.cn/encode）加解密移植
  * —— 从 /root/dc-deploy/tools/fly.js（纯 Node crypto 复现脚本）移植为 TypeScript，
- *    供 LibreTV 服务端复用，避免跨目录 CommonJS 依赖。
+ *    供 PCR 服务端复用，避免跨目录 CommonJS 依赖。
  *
  * 协议要点（详见 docs/source-reverse-report.md）：
  * - 自定义 Base32（字母表 a-z2-7，无 padding）承载密文；

@@ -137,7 +137,7 @@ export async function probeAudioUrl(
   try {
     const res = await fetcher(url, {
       timeoutMs: PROBE_TIMEOUT_MS,
-      headers: { Range: 'bytes=0-0', 'User-Agent': 'LibreTV-Plus/1.0' },
+      headers: { Range: 'bytes=0-0', 'User-Agent': 'PCR/2.0' },
     });
     if (res.status !== 200 && res.status !== 206) {
       try {

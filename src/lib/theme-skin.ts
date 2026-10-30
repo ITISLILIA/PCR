@@ -2,7 +2,7 @@ import type { ThemeMode, ThemeSkin } from './types';
 
 /**
  * 视觉皮肤（skin）：与亮暗（theme）正交。
- * - default：原 LibreTV 赛博风（不写 data-skin，globals.css 里的默认变量生效）
+ * - default：原赛博风（LibreTV 遗留）（不写 data-skin，globals.css 里的默认变量生效）
  * - anime：番剧樱粉
  * - music：听歌紫蓝
  *

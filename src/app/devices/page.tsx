@@ -191,7 +191,7 @@ export default function DevicesPage() {
             <div className="space-y-2">
               {devices.length === 0 && (
                 <div className="rounded-2xl bg-surface border border-line p-6 text-center text-sm text-muted">
-                  暂无可用接收端。请在电视端打开 LibreTV（或桌面端访问时加 ?receiver=1）。
+                  暂无可用接收端。请在电视端打开 PCR（或桌面端访问时加 ?receiver=1）。
                 </div>
               )}
               {devices.map((d) => (

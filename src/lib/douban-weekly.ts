@@ -10,7 +10,7 @@ import { fetchUpstream, getCache, setCache } from './fetch-utils';
  */
 
 const CACHE_TTL = 60 * 60 * 1000;
-const UA = 'LibreTV (+https://github.com/LibreSpark/LibreTV)';
+const UA = 'PCR (+https://github.com/LibreSpark/LibreTV)';
 
 const FALLBACK_BASE = 'https://60s.viki.moe';
 

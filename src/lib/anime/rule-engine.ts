@@ -11,7 +11,7 @@
  *    相对地址用 baseURL 归一化。
  *
  * 与 Kazumi 的差异（都是为了在服务端更安全/更好用）：
- *  - 所有上游请求都走 LibreTV 的 fetchUpstream（超时 + 重试 + 逐跳 SSRF 校验）；
+ *  - 所有上游请求都走 PCR 的 fetchUpstream（超时 + 重试 + 逐跳 SSRF 校验）；
  *  - 不执行规则里的自定义 JS（Kazumi 的 captchaScript），遇到验证页直接报可读错误；
  *  - 章节页若是「网页」而不是「直链 m3u8」，会继续在页面里找播放地址
  *    （video/source/iframe/常见的 <script> 变量），找不到就原样返回详情页地址，

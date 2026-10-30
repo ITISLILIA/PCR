@@ -58,7 +58,7 @@ function str(v: unknown): string | undefined {
 
 /**
  * 按 id 取片详情。
- * 返回 LibreTV VideoDetail（episodes 为分集直链）；失败时返回 null 并由调用方给中文错误。
+ * 返回 PCR VideoDetail（episodes 为分集直链）；失败时返回 null 并由调用方给中文错误。
  * 搜索（search_batch_* + proof）见 ./flymusics-search。
  */
 export async function fetchFlyDetail(

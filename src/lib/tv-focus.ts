@@ -206,7 +206,7 @@ export function rectsOf(elements: readonly HTMLElement[]): TvRect[] {
 
 /** TV 焦点环：注入一段 CSS，用 outline 而非 ring，避免改变布局引起列表抖动 */
 export const TV_FOCUS_CSS = `
-/* ———— LibreTV Plus · TV 焦点环 ———— */
+/* ———— PCR · TV 焦点环 ———— */
 html.tv-mode {
   /* 电视观看距离 3m：正文整体放大一档，避免看不清 */
   font-size: 18px;
