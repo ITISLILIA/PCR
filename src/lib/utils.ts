@@ -80,6 +80,10 @@ export function buildImageCandidates(
 }
 
 export function validateSourceUrl(url: string): boolean {
+  // flymusics:main|backup 是内置小北源（加密 MacCMS 私有协议）的伪地址，
+  // 服务端 /api/detail 与 /api/search 都有专用通道；此前只认 http(s)，
+  // 导致小北源在选源阶段被当非法 URL 静默过滤——「搜到了但没有小北」的根因。
+  if (/^flymusics:(main|backup)$/.test(url)) return true;
   return /^https?:\/\/.+/.test(url);
 }
 

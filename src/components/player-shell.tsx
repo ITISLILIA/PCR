@@ -172,6 +172,24 @@ export function PlayerShell({
   // 媒体健康度：音频轨可播不代表视频轨正常（「黑屏但有声」的假死态）。
   // 仅当有分片真正进入 MSE buffer 后才视为恢复，错误遮罩才能被清除。
   const mediaHealthyRef = useRef(true);
+
+  // —— 平台页 iframe 播放模式（小北 main 源）——
+  /**
+   * main 源的部分集数是官方平台播放页（v.qq.com / bilibili / youku / mgtv / iqiyi），
+   * 服务端 jxvip6 解析引擎对非腾讯平台长期不可用（实测 5 引擎×5 页面矩阵，
+   * 仅"腾讯页+腾讯引擎"一格成功）。小北自己的网页也不是服务端解析——它把地址
+   * 包进 tyjxbox.bfmzdx.cn/?url= 的 iframe，由对方页面在前端完成解析与播放，
+   * 实测（无头浏览器点击五平台 tab）五路全部出流（B 站为 DASH）。
+   *
+   * 因此：url 是官方平台页时，渲染 iframe 播放层替代 HLS，不再走解析。
+   * 代价：iframe 模式没有倍速/跳过片头等增强（对方播放器自理），进度上报也不可用。
+   */
+  const isPlatformPageUrl = (u: string): boolean =>
+    /^https:\/\/(www\.)?(v\.qq\.com|youku\.com|v\.youku\.com|mgtv\.com|www\.mgtv\.com|bilibili\.com|www\.bilibili\.com|iqiyi\.com|www\.iqiyi\.com)\//.test(u);
+  const platformPageWrap = (u: string): string =>
+    'https://tyjxbox.bfmzdx.cn/?url=' + encodeURIComponent(u);
+  const isIframeEpisode = isPlatformPageUrl(url);
+  const iframeSrc = isIframeEpisode ? platformPageWrap(url) : null;
   const playbackStartedRef = useRef(false);
   // 起播阶段的 video 元素级错误允许自愈重试一次（重建 hls/MSE）
   const videoErrorRetryUsedRef = useRef(false);
@@ -1163,6 +1181,8 @@ export function PlayerShell({
   // —— 换集：仅切换 HLS 源，不重建播放器（保留网页全屏等状态） ——
   const firstUrlRef = useRef(true);
   useEffect(() => {
+    // 官方平台页走 iframe 层（见上方 isPlatformPageUrl），HLS 不参与
+    if (isPlatformPageUrl(url)) return;
     // 挂载时的首次由创建 effect 的 customType 触发，跳过避免重复加载
     if (firstUrlRef.current) { firstUrlRef.current = false; return; }
     loadEpisode(url);
@@ -1185,8 +1205,20 @@ export function PlayerShell({
       {/* 画面外环境辉光：颜色由 JS 按画面主色写入 --cinema-glow */}
       <div ref={ambientRef} className="cinema-ambient" aria-hidden="true" />
       <div className="cinema-frame absolute inset-0">
+      {iframeSrc ? (
+        /* 平台页 iframe 播放：小北 main 源的官方平台集（见上方注释）。
+           allow/crossorigin 缺省——对方页面自带解析逻辑，不注入任何脚本。 */
+        <iframe
+          src={iframeSrc}
+          className="absolute inset-0 w-full h-full border-0 bg-black"
+          allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+          referrerPolicy="origin"
+          title={title}
+        />
+      ) : (
+        <>
       <div ref={containerRef} className="w-full h-full" style={{ WebkitTouchCallout: 'none' }} />
-      {showPoster && !error && (
+      {showPoster && !error && !iframeSrc && (
         <div
           className="absolute inset-0 bg-black pointer-events-none"
           style={{
@@ -1198,7 +1230,7 @@ export function PlayerShell({
         />
       )}
       {/* 起播加载：胶片式光影过渡（替代 ArtPlayer 的旋转圈） */}
-      {showPoster && !error && (
+      {showPoster && !error && !iframeSrc && (
         <div className="cinema-loader" aria-hidden="true">
           <div className="cinema-filmstrip">
             <i /><i /><i /><i /><i />
@@ -1206,14 +1238,14 @@ export function PlayerShell({
         </div>
       )}
       {/* 缓冲：精密环形指示（真实 waiting/canplay 驱动，不模拟） */}
-      {buffering && !error && (
+      {buffering && !error && !iframeSrc && (
         <svg className="cinema-buffer" viewBox="0 0 54 54" aria-hidden="true">
           <circle className="cinema-buffer-track" cx="27" cy="27" r="24" />
           <circle className="cinema-buffer-arc" cx="27" cy="27" r="24" strokeDasharray="38 113" />
         </svg>
       )}
       {/* 点击播放/暂停的中央脉冲：状态翻转后 520ms 内融入画面 */}
-      {pulse && !error && (
+      {pulse && !error && !iframeSrc && (
         <div key={pulse.id} className="cinema-pulse" aria-hidden="true">
           {pulse.kind === 'play' ? (
             <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
@@ -1223,7 +1255,7 @@ export function PlayerShell({
         </div>
       )}
       {/* 进度条悬浮预览卡：真实抓帧；抓不到时只给时间戳 */}
-      {preview && !error && (
+      {preview && !error && !iframeSrc && (
         <div className="cinema-preview" style={{ left: preview.left }} aria-hidden="true">
           {preview.hasFrame ? (
             // 运行时 canvas 抓帧（data URL），不是静态资源：next/image 无法优化，
@@ -1236,6 +1268,8 @@ export function PlayerShell({
           <div className="cinema-preview-time">{formatTime(preview.time)}</div>
         </div>
       )}
+      </>
+      )}{/* iframeSrc 三元闭合 */}
       {!error && skipPrompt && (
         <button
           type="button"
