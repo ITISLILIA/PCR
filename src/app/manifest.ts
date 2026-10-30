@@ -2,9 +2,9 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'LibreTV - 免费在线视频搜索与观看平台',
-    short_name: 'LibreTV',
-    description: '免费在线视频搜索与观看平台',
+    name: 'PCR · Play / Cast / Rhythm',
+    short_name: 'PCR',
+    description: 'Play · Cast · Rhythm — 影视 / 直播 / 音乐聚合客户端',
     start_url: '/',
     display: 'standalone',
     background_color: '#111111',

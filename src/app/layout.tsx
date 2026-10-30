@@ -6,11 +6,11 @@ import { TvDeviceLinkReceiver } from '@/components/tv-device-link-receiver';
 
 export const metadata: Metadata = {
   title: {
-    default: 'LibreTV - 免费在线视频搜索与观看平台',
-    template: '%s - LibreTV',
+    default: 'PCR · Play / Cast / Rhythm — 影视 · 直播 · 音乐',
+    template: '%s - PCR',
   },
   description:
-    'LibreTV 是一个免费的在线视频搜索平台，无广告、安全，提供来自多个视频源的内容搜索与观看服务，无需注册即可使用。',
+    'PCR（Play / Cast / Rhythm）是一个免费的影视聚合平台：电影、电视剧、电视直播与音乐，无广告、安全，提供来自多个视频源的内容搜索与观看服务，无需注册即可使用。',
   manifest: '/manifest.webmanifest',
   // 图标与门户站（LibreTV-portal）同一套：同一张 artwork 导出的多尺寸 + 根目录 favicon.ico 兜底。
   // 只声明单张 512 时，抓取端只能拿大图缩放，小尺寸下易糊、看起来「没填满」。

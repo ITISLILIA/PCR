@@ -1007,13 +1007,32 @@ function PlaylistPanel({
       toast('识别不出音乐链接，请粘贴网易云 / QQ 音乐的分享链接', 'error');
       return;
     }
-    if (parsed.isShortLink || !parsed.id) {
-      toast('这是短链接，暂只支持直接的歌单 / 用户主页链接', 'info');
-      return;
-    }
     setImporting(true);
     try {
-      const res = await musicApi.detail({ type: 'playlist', id: parsed.id, source: parsed.platform });
+      let playlistId = parsed.id;
+      // 短链（163cn.tv 等）：服务端跟随跳转拿真实 id（用户主页 / 歌单均支持）
+      if (parsed.isShortLink || !playlistId) {
+        const rr = await fetch('/api/music/resolve-share?url=' + encodeURIComponent(parsed.url));
+        const rd = await rr.json().catch(() => ({}));
+        if (!rr.ok || !rd.id) {
+          toast(rd.error || '短链解析失败，请检查链接', 'error');
+          return;
+        }
+        playlistId = rd.id as string;
+        // 用户主页：拿「喜欢的音乐」等歌单列表，取第一个（该用户的主歌单）
+        if (rd.kind === 'user' && rd.platform === 'netease') {
+          const up = await fetch(
+            `https://music.163.com/api/user/playlist?uid=${encodeURIComponent(playlistId)}&limit=1`
+          ).then((r) => r.json()).catch(() => null);
+          const first = up?.playlist?.[0];
+          if (!first?.id) {
+            toast('该用户暂无可导入的歌单', 'info');
+            return;
+          }
+          playlistId = String(first.id);
+        }
+      }
+      const res = await musicApi.detail({ type: 'playlist', id: playlistId, source: parsed.platform });
       const tracks = res.playlistTracks ?? [];
       const plName = res.playlist?.name || '导入的歌单';
       if (tracks.length === 0) {
