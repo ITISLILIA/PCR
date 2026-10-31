@@ -8,6 +8,9 @@ import { copyToClipboard } from '@/lib/clipboard';
 import { Header } from '@/components/header';
 // 播放器（artplayer + hls.js）按需加载：拆出独立 chunk，不占首屏 First Load JS
 import dynamic from 'next/dynamic';
+const Anime4KLayer = dynamic(() => import('@/components/anime4k-layer').then((m) => m.Anime4KLayer), {
+  ssr: false,
+});
 const LivePlayer = dynamic(() => import('@/components/live-player').then((m) => m.LivePlayer), {
   ssr: false,
   loading: () => (
@@ -56,6 +59,11 @@ function LiveContent() {
   // 移动端频道抽屉开合
   const [listOpen, setListOpen] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
+  /** 直播播放器底层 <video>：供画质增强层使用 */
+  const [liveVideo, setLiveVideo] = useState<HTMLVideoElement | null>(null);
+  /** WebGPU 不可用时降级（直播端不叠加 WebGL 层，直接回原画面） */
+  const [liveEnhanceFallback, setLiveEnhanceFallback] = useState(false);
+  const enhanceMode = useAppStore((s) => s.enhanceMode);
   /** 侧栏上报的筛选排序结果（键盘换台沿此列表顺序）；ref 存储，不触发重渲染 */
   const filteredRef = useRef<LiveChannelItem[]>([]);
   /** 当前频道镜像：selectChannel 内读取最近一次播放的频道，用于记录"上一个频道" */
@@ -328,13 +336,14 @@ function LiveContent() {
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
           {/* 主栏：播放器 + 信息条 + 节目单 */}
           <div className="min-w-0">
-            <div className="aspect-video bg-black rounded-lg overflow-hidden">
+            <div className="relative aspect-video bg-black rounded-lg overflow-hidden">
               {currentUrl ? (
                 <LivePlayer
                   url={currentUrl}
                   title={currentChannel?.name || '直播'}
                   onPrevChannel={goPrevChannel}
                   onNextChannel={goNextChannel}
+                  onVideoReady={setLiveVideo}
                 />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-black">
@@ -351,6 +360,19 @@ function LiveContent() {
                         : '从右侧选择一个频道开始观看'}
                   </p>
                 </div>
+              )}
+              {/* 画质增强（直播）：跟随设置里的「画质增强」档位。
+                  直播流统一走同源代理，video 已设 crossOrigin，WebGPU 纹理上传可用。 */}
+              {currentUrl && liveVideo && enhanceMode !== 'off' && (
+                enhanceMode === 'anime4k' && !liveEnhanceFallback ? (
+                  <Anime4KLayer
+                    video={liveVideo}
+                    strength="fast"
+                    onStatus={(st) => {
+                      if (!st.ok) setLiveEnhanceFallback(true);
+                    }}
+                  />
+                ) : null
               )}
             </div>
 

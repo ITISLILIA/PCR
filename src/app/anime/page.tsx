@@ -72,7 +72,7 @@ function AnimeContent() {
       <Header />
       <main className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 sm:px-4">
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <h1 className="mr-2 text-lg font-bold text-content">番剧</h1>
+          <h1 className="mr-2 text-lg font-bold text-content">影视</h1>
           <form
             className="flex min-w-0 flex-1 items-center gap-2"
             onSubmit={(event) => {
@@ -85,7 +85,7 @@ function AnimeContent() {
                 type="search"
                 value={keyword}
                 onChange={(event) => setKeyword(event.target.value)}
-                placeholder="搜索番剧名，例如：孤独摇滚"
+                placeholder="搜索影视名，例如：孤独摇滚"
                 data-tv-focusable
                 className="w-full rounded-lg border border-line bg-card px-3 py-2 pl-9 text-sm text-content outline-none placeholder:text-faint focus:border-accent"
                 maxLength={50}
@@ -220,7 +220,7 @@ function HomeView({ onPick }: { onPick: (keyword: string) => void }) {
       <section className="space-y-2">
         <h2 className="text-sm font-medium text-content">使用说明</h2>
         <ul className="list-inside list-disc space-y-1 text-xs leading-relaxed text-muted">
-          <li>番剧内容来自公开采集站，通过内置规则解析，不需要登录。</li>
+          <li>影视内容来自公开采集站，通过内置规则解析，不需要登录。</li>
           <li>搜不到时换个关键词（试试日文原名），或稍后再试——上游站点偶尔会抖动。</li>
           <li>播放页支持整理剧集线路、逐集连播、弹幕与 WebGL 画质增强（低性能设备默认关闭）。</li>
         </ul>
@@ -251,7 +251,7 @@ function SearchView({ keyword }: { keyword: string }) {
   if (!list.length) {
     return (
       <EmptyState
-        title="没有找到相关番剧"
+        title="没有找到相关影视"
         description={(query.data?.error ? query.data.error + '；' : '') + '换个关键词试试，比如用日文原名。'}
       />
     );

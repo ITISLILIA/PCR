@@ -48,9 +48,11 @@ interface LivePlayerProps {
   /** 上一台/下一台：传入时注册为播放器控制条按钮（全屏内也可操作） */
   onPrevChannel?: () => void;
   onNextChannel?: () => void;
+  /** 底层 <video> 就绪/销毁回调：画质增强层需要拿真实 video 元素 */
+  onVideoReady?: (video: HTMLVideoElement | null) => void;
 }
 
-export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePlayerProps) {
+export function LivePlayer({ url, title, onPrevChannel, onNextChannel, onVideoReady }: LivePlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const artRef = useRef<any>(null);
@@ -335,6 +337,12 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
       },
     });
     artRef.current = art;
+    // 画质增强（WebGPU）上传纹理要求 video 带 CORS；直播流统一走同源代理，设为 anonymous 安全
+    try {
+      if (art.video) art.video.crossOrigin = 'anonymous';
+    } catch { /* 忽略：个别环境只读 */ }
+    // 把底层 <video> 交给画质增强层；销毁时清空，避免增强层持有已卸载元素
+    onVideoReady?.(art.video ?? null);
     art.on('video:loadedmetadata', () => {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -371,6 +379,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
       clearTimeout(startTimer);
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
       cleanupEngines();
+      onVideoReady?.(null);
       art.destroy();
       artRef.current = null;
       // CONTROL_HIDE_TIME 是全局 static：恢复库默认值，避免影响后续挂载的其它播放器

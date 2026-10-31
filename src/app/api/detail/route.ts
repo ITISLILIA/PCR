@@ -5,6 +5,7 @@ import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { fetchFlyDetail } from '@/lib/source/flymusics';
 import { resolveOfficialPageToM3u8 } from '@/lib/source/jxvip6';
 import { encryptPlayPayload } from '@/lib/source/flymusics-playload';
+import { isFlyPlatform } from '@/lib/source/flymusics';
 import { extractAlignedEpisodesWithSources } from '@/lib/source/flymusics-episodes';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SourceConfig, VideoDetail } from '@/lib/types';
@@ -33,8 +34,15 @@ function parseSource(raw: string | null): SourceConfig | null {
   if (!raw) return null;
   try {
     const obj = JSON.parse(raw) as SourceConfig;
-    // flymusics:main / flymusics:backup 是内置小北源伪地址，合法
-    if (!obj || !(obj.url === 'flymusics:main' || obj.url === 'flymusics:backup' || /^https?:\/\//.test(obj.url || ''))) return null;
+    // flymusics:* 是内置小北源伪地址，合法（main/backup 聚合源 + 五个平台拆分源）
+    if (
+      !obj ||
+      !(
+        /^flymusics:(main|backup|qq|youku|mgtv|bilibili|qiyi)$/.test(obj.url || '') ||
+        /^https?:\/\//.test(obj.url || '')
+      )
+    )
+      return null;
     return obj;
   } catch {
     return null;
@@ -72,9 +80,9 @@ export async function GET(req: Request) {
     }
 
     // 小北源（flymusics 加密 MacCMS）：url 形如 flymusics:main / flymusics:backup，走专用解密通道
-    const flyMatch = /^flymusics:(main|backup)$/.exec(source.url);
+    const flyMatch = /^flymusics:(main|backup|qq|youku|mgtv|bilibili|qiyi)$/.exec(source.url);
     if (flyMatch) {
-      const flySource = flyMatch[1] as 'main' | 'backup';
+      const flySource = flyMatch[1] as 'main' | 'backup' | 'qq' | 'youku' | 'mgtv' | 'bilibili' | 'qiyi';
       const flyVerdict = await checkUpstreamAllowed(FLY_ENDPOINT);
       if (!flyVerdict.ok) {
         return NextResponse.json({ error: flyVerdict.reason }, { status: 400 });
@@ -83,11 +91,37 @@ export async function GET(req: Request) {
       const flyCached = getCache<VideoDetail>(flyCacheKey);
       if (flyCached) return NextResponse.json(flyCached);
       const flyDetail = await fetchFlyDetail(flySource, id);
-      // 每集的多平台备选（main 源 5 平台），前端播放页可切换
-      const alignedCandidates = flySource === 'main' ? (((flyDetail as unknown as { alignedSources?: { sources: { platform: string; url: string }[][] } }).alignedSources ?? []) as { sources: { platform: string; url: string }[] }[]) : [];
       if (!flyDetail || flyDetail.episodes.length === 0) {
         return NextResponse.json({ error: '未找到播放资源' }, { status: 404 });
       }
+      // 每集的多平台备选（main 源 5 平台），前端播放页可切换
+      const alignedCandidates = flyDetail.alignedSources ?? [];
+      // 具体平台源（qq/youku/mgtv/bilibili/qiyi）：全部走 tyjxbox 播放器页。
+      // 原因（2026-11-01 实测）：jxvip6 只能吐腾讯 defaultts 单档低清，且无清晰度切换；
+      // tyjxbox 播放器自带多码率 UI（含 4K），是站点真实播放路径。
+      if (isFlyPlatform(flySource)) {
+        const platformStates = flyDetail.episodePlatforms.map((ep) => ({
+          url: buildTyjxboxPlayerUrl(ep.url),
+          state: 'iframe' as const,
+        }));
+        flyDetail.episodes = platformStates.map((s) => s.url);
+        const pe = flyDetail as VideoDetail & {
+          parseRequired?: boolean;
+          episodeParseState?: string[];
+          episodeCandidates?: { platform: string; url: string }[][];
+        };
+        pe.parseRequired = false;
+        pe.episodeParseState = platformStates.map((s) => s.state);
+        pe.episodeCandidates = alignedCandidates.map((cand) =>
+          cand.sources.map((src2) => ({
+            platform: src2.platform,
+            url: buildTyjxboxPlayerUrl(src2.url),
+          }))
+        );
+        setCache(flyCacheKey, flyDetail, DETAIL_CACHE_TTL);
+        return NextResponse.json(flyDetail);
+      }
+
       if (flySource === 'main') {
         // 官方解析页（bilibili 等）→ m3u8：单次可达 5~15s，多集必须并行 + 总预算，
         // 否则 30 集番剧会串行卡满 60s 死线（实测）。超预算的集保留原始页面 url（前端可换源）。

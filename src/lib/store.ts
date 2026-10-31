@@ -18,6 +18,13 @@ export interface AppSettings {
   selectedKeys: string[];
   yellowFilter: boolean;
   adFilter: boolean;
+  /**
+   * 画质增强档位：
+   *   off    = 关闭
+   *   webgl  = WebGL 锐化（全平台可用，效果温和）
+   *   anime4k= Anime4K CNN 超分（需 WebGPU，效果显著；不支持的设备自动回退 webgl）
+   */
+  enhanceMode: 'off' | 'webgl' | 'anime4k';
   doubanEnabled: boolean;
   /** 首页推荐数据源：豆瓣热门 / Bangumi 每日放送（免 key）/ 影视热榜（60s API） */
   recommendSource: 'douban' | 'bangumi' | 'hot-list';
@@ -331,6 +338,7 @@ export const useAppStore = create<AppState>()(
       selectedKeys: [],
       yellowFilter: true,
       adFilter: true,
+      enhanceMode: 'off',
       doubanEnabled: true,
       recommendSource: 'hot-list',
       recommendSourceTouched: false,
@@ -814,6 +822,12 @@ export const useAppStore = create<AppState>()(
       clearAllSkipMarks: () => set({ skipMarks: {} }),
 
       updateSettings: (patch) => {
+        // 内容过滤是固定行为，不暴露开关、也不允许被外部改回关闭。
+        if ('yellowFilter' in patch) {
+          const rest = { ...patch };
+          delete rest.yellowFilter;
+          patch = rest;
+        }
         // 用户主动修改推荐数据源 / 封面图加载方式时打上「已选择」标记：此后部署者的
         // DEFAULT_RECOMMEND_SOURCE / DEFAULT_IMAGE_MODE 默认值不再覆盖该用户的选择
         const touched = 'recommendSource' in patch;

@@ -12,13 +12,23 @@ import { fetchUpstream } from '@/lib/fetch-utils';
 import type { VideoDetail } from '@/lib/types';
 import { decryptApiPayload, encryptApiPayload } from './flymusics-crypto';
 import { isFlyRetryable } from './flymusics-search';
-import { extractEpisodesWithPlatform, type EpisodeWithPlatform } from './flymusics-episodes';
+import { extractEpisodesWithPlatform, extractAlignedEpisodesWithSources, type EpisodeWithPlatform } from './flymusics-episodes';
 
-export type FlySource = 'main' | 'backup';
+export type FlySource = 'main' | 'backup' | 'qq' | 'youku' | 'mgtv' | 'bilibili' | 'qiyi';
+
+/** 具体视频平台（main 源可再细分为各平台独立源） */
+export const FLY_PLATFORMS = ['qq', 'youku', 'mgtv', 'bilibili', 'qiyi'] as const;
+export type FlyPlatform = (typeof FLY_PLATFORMS)[number];
+
+export function isFlyPlatform(v: string): v is FlyPlatform {
+  return (FLY_PLATFORMS as readonly string[]).includes(v);
+}
 
 export interface FlyDetailResult extends VideoDetail {
   /** 每集带平台标签（main 源用于选 jxvip6 解析引擎） */
   episodePlatforms: EpisodeWithPlatform[];
+  /** 每集的多平台备选（按稳定序 qq>qiyi>youku>bilibili>mgtv）；具体平台源只含该平台 */
+  alignedSources: { sources: { platform: string; url: string }[] }[];
 }
 
 /** 加密 MacCMS 上游端点（固定地址，非用户可控，服务端仍按 SSRF 流程过校验） */
@@ -73,7 +83,10 @@ export async function fetchFlyDetail(
   let lastErr: unknown;
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
-      const body = encryptApiPayload({ action: 'detail', source, ids });
+      // 上游只认 main/backup：平台拆分是本地过滤（qq/youku/... 由本函数后续按平台筛分集），
+      // 绝不能把平台名当 source 发给上游——那会被拒并返回 HTTP 400。
+      const upstreamSource = isFlyPlatform(source) ? 'main' : source;
+      const body = encryptApiPayload({ action: 'detail', source: upstreamSource, ids });
       const res = await fetchUpstream(FLY_ENDPOINT, {
         method: 'POST',
         headers: flyRequestHeaders(),
@@ -104,14 +117,29 @@ export async function fetchFlyDetail(
   const list = (payload as { list?: unknown })?.list;
   if (!Array.isArray(list) || list.length === 0) return null;
   const vod = list[0] as MacCmsVod;
-  const episodePlatforms = extractEpisodesWithPlatform(
+  const allPlatforms = extractEpisodesWithPlatform(
     str(vod.vod_play_from),
     str(vod.vod_play_url) ?? ''
   );
+  // source 为具体平台时只保留该平台的分集（拆分为独立源：腾讯/优酷/芒果/B站/爱奇艺）
+  const episodePlatforms = isFlyPlatform(source)
+    ? allPlatforms.filter((e) => (e.platform || '').toLowerCase() === source)
+    : allPlatforms;
   const episodes = episodePlatforms.map((e) => e.url);
+  // 每集多平台备选（切平台 UI 用）；source 为具体平台时只保留该平台
+  const allAligned = extractAlignedEpisodesWithSources(
+    str(vod.vod_play_from),
+    str(vod.vod_play_url) ?? ''
+  );
+  const alignedSources = isFlyPlatform(source)
+    ? allAligned.map((item) => ({
+        sources: item.sources.filter((sc) => (sc.platform || '').toLowerCase() === source),
+      }))
+    : allAligned;
   return {
     episodes,
     episodePlatforms,
+    alignedSources,
     videoInfo: {
       title: str(vod.vod_name),
       cover: str(vod.vod_pic),

@@ -84,8 +84,17 @@ export function qualityBadgeClass(q: QualityLabel): string {
   return 'bg-chip text-faint border-line';
 }
 
-/** 每个分类首屏渲染上限：超出部分点「显示更多」展开（429 频道一锅端会卡低端机） */
-export const CATEGORY_PAGE_SIZE = 100;
+/**
+ * 每个分类的渲染上限。
+ *
+ * 历史：原本 100，超过后靠底部「显示更多」按钮展开。但那个按钮放在虚拟列表的
+ * 绝对定位层里（top = 列表总高度），滚动容器的可视区只覆盖前 100 行，
+ * 用户很难滚到按钮上——表现就是「几百个频道，往下滑只显示几十个」。
+ *
+ * 现在：虚拟列表本身已经只渲染可视区（DOM 恒定），截断没有性能收益，
+ * 直接放开到足够大，滚到底就是全部频道。
+ */
+export const CATEGORY_PAGE_SIZE = 20000;
 
 interface ChannelListProps {
   channels: LiveChannelItem[];

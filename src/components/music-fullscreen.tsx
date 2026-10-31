@@ -254,6 +254,10 @@ export function MusicFullscreen() {
     return () => window.removeEventListener('resize', check);
   }, [open]);
 
+  // segment 用 ref 传递，避免音频图因歌词分段变化而重建
+  const segmentRef = useRef(segment);
+  useEffect(() => { segmentRef.current = segment; }, [segment]);
+
   // Web Audio 真实频谱：跨域音源会静音或抛错，失败则走明确标注的模拟模式
   useEffect(() => {
     if (!open) return;
@@ -346,7 +350,9 @@ export function MusicFullscreen() {
       try { void ctx?.close(); } catch { /* noop */ }
       void data;
     };
-  }, [open, segment]);
+    // 关键：不能依赖 segment。createMediaElementSource 对同一 audio 只能调用一次，
+    // 依赖 segment 会在拖动进度条（歌词分段变化）时重建音频图 -> 抛错 + 播放中断 + canvas 闪烁。
+  }, [open]);
 
   const progressPct = useMemo(() => {
     const shown = seekValue ?? currentTime;
@@ -464,8 +470,22 @@ export function MusicFullscreen() {
                 seekDraggingRef.current = true;
               }}
               onPointerUp={() => {
+                // 关键：松手时必须真正 seek。此前只清空 seekValue 不跳转，
+                // 用户拖完进度条毫无反应（沉浸模式「拖不动」的根因）。
+                const v = seekValue;
                 seekDraggingRef.current = false;
                 setSeekValue(null);
+                if (v != null) onSeek(v);
+              }}
+              onPointerCancel={() => {
+                const v = seekValue;
+                seekDraggingRef.current = false;
+                setSeekValue(null);
+                if (v != null) onSeek(v);
+              }}
+              onInput={(e: React.FormEvent<HTMLInputElement>) => {
+                // 拖动中只更新本地显示值，不逐帧 seek（避免频繁打断缓冲）
+                setSeekValue(Number((e.target as HTMLInputElement).value));
               }}
               onChange={(e) => {
                 const v = Number(e.target.value);
@@ -473,7 +493,7 @@ export function MusicFullscreen() {
                 if (!seekDraggingRef.current) onSeek(v);
               }}
               className="ms-range"
-              style={{ backgroundSize: progressPct + '% 100%' }}
+              style={{ touchAction: 'none', backgroundSize: progressPct + '% 100%' }}
             />
             <span className="w-12 text-xs tabular-nums opacity-70">{formatTime(duration || track?.duration || 0)}</span>
           </div>

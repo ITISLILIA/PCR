@@ -104,8 +104,8 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <HeaderLink href="/music" active={pathname.startsWith('/music')}>
               听歌
             </HeaderLink>
-            <HeaderLink href="/anime" active={pathname.startsWith('/anime')}>
-              番剧
+            <HeaderLink href="/" active={pathname === '/'}>
+              影视
             </HeaderLink>
             <HeaderLink href="/devices" active={pathname.startsWith('/devices')}>
               遥控

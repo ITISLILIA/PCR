@@ -254,11 +254,11 @@ function VodSourcesPanel() {
       store.setSelectedKeys(store.selectedKeys.filter((k) => !visibleKeys.includes(k)));
       return;
     }
-    // 成人过滤开启时成人源不可勾选，与行内复选框保持一致
+    // 内容过滤固定开启，被策略排除的源不可批量勾选
     const eligible = filtered.filter((s) => !(s.isAdult && store.yellowFilter)).map((s) => s.key);
     const skipped = filtered.length - eligible.length;
     store.setSelectedKeys([...new Set([...store.selectedKeys, ...eligible])]);
-    if (skipped > 0) toast(`已启用 ${eligible.length} 个；${skipped} 个成人源因过滤开启被跳过`, 'info');
+    if (skipped > 0) toast(`已启用 ${eligible.length} 个；${skipped} 个源已跳过`, 'info');
   };
 
   const runAll = async () => {
@@ -479,7 +479,7 @@ function VodSourceRow({
           checked={selected}
           onChange={() => useAppStore.getState().toggleSourceSelected(api.key)}
           disabled={adultBlocked}
-          title={adultBlocked ? '成人内容过滤开启中，需先关闭过滤才能启用此源' : undefined}
+          title={adultBlocked ? '该源已被内容过滤策略排除，不可启用' : undefined}
           aria-label={`选择 ${api.name}`}
         />
         <div className="flex-1 min-w-0">
@@ -735,12 +735,6 @@ function HomePanel() {
       <SectionTitle title="首页与内容过滤" />
       <div className="space-y-3">
         <ToggleRow
-          label="成人内容过滤"
-          description="过滤“伦理片”等分类的结果"
-          checked={store.yellowFilter}
-          onChange={(v) => store.updateSettings({ yellowFilter: v })}
-        />
-        <ToggleRow
           label="首页推荐"
           description="在首页展示推荐内容"
           checked={store.doubanEnabled}
@@ -754,6 +748,16 @@ function HomePanel() {
             { value: 'douban', label: '豆瓣', hint: '热门电影与剧集' },
             { value: 'bangumi', label: 'Bangumi', hint: '每日新番放送（免 key）' },
             { value: 'hot-list', label: '影视榜单', hint: '豆瓣周榜 / 百度热播' },
+          ]}
+        />
+        <SelectRow
+          label="画质增强"
+          value={store.enhanceMode}
+          onChange={(v) => store.updateSettings({ enhanceMode: v as 'off' | 'webgl' | 'anime4k' })}
+          options={[
+            { value: 'off', label: '关闭', hint: '使用原始画面' },
+            { value: 'webgl', label: '基础增强', hint: '锐化降噪，全平台可用' },
+            { value: 'anime4k', label: 'Anime4K 超分', hint: '需 WebGPU；不支持的设备自动回退基础增强' },
           ]}
         />
       </div>
@@ -1342,7 +1346,7 @@ function SourceForm({
           checked={isAdult}
           onChange={(e) => setIsAdult(e.target.checked)}
         />
-        标记为成人内容源（受成人过滤控制）
+        标记为受限内容源（由内容过滤策略统一处理）
       </label>
       <div className="flex gap-2 justify-end">
         <button className="btn-ghost btn-sm" onClick={onCancel}>

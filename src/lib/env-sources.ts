@@ -19,8 +19,9 @@ export function getEnvSources(): SourceConfig[] {
       if (typeof name !== 'string' || !name.trim()) {
         throw new Error(`第 ${i + 1} 项缺少 name`);
       }
-      // flymusics:* 是小北加密源的伪 URL（走 /api/detail 内的专用解密通道）
-      if (typeof url !== 'string' || (!/^https?:\/\//.test(url.trim()) && !/^flymusics:(main|backup)$/.test(url.trim()))) {
+      // flymusics:* 是小北加密源的伪 URL（走 /api/detail 内的专用解密通道）。
+      // main/backup = 聚合源；qq/youku/mgtv/bilibili/qiyi = 按平台拆分的独立源。
+      if (typeof url !== 'string' || (!/^https?:\/\//.test(url.trim()) && !/^flymusics:(main|backup|qq|youku|mgtv|bilibili|qiyi)$/.test(url.trim()))) {
         throw new Error(`第 ${i + 1} 项的 url 必须以 http:// 或 https:// 开头`);
       }
       return {

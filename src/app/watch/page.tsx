@@ -15,6 +15,14 @@ const PlayerShell = dynamic(() => import('@/components/player-shell').then((m) =
     </div>
   ),
 });
+// 画质增强层（WebGL 后处理）：同样按需加载
+const AnimeEnhanceLayer = dynamic(
+  () => import('@/components/anime-enhance-layer').then((m) => m.AnimeEnhanceLayer),
+  { ssr: false }
+);
+const Anime4KLayer = dynamic(() => import('@/components/anime4k-layer').then((m) => m.Anime4KLayer), {
+  ssr: false,
+});
 import { EmptyState, LoadingState, Spinner } from '@/components/states';
 import { SwitchSourceModal } from '@/components/switch-source';
 import { SkipMarkPanel } from '@/components/skip-mark-panel';
@@ -78,6 +86,8 @@ function WatchContent() {
   const partyVideoRef = useRef<HTMLVideoElement | null>(null);
   // 播放框：小屏「跳过标记」抽屉要按它的底边算剩余高度，避免压住画面
   const playerFrameRef = useRef<HTMLDivElement | null>(null);
+  const [enhanceVideo, setEnhanceVideo] = useState<HTMLVideoElement | null>(null);
+  const [enhanceFallback, setEnhanceFallback] = useState(false);
   const [sheetMaxHeight, setSheetMaxHeight] = useState<number | undefined>(undefined);
 
   useEffect(() => {
@@ -406,7 +416,7 @@ function WatchContent() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-4">
           <div>
-            <div ref={playerFrameRef} className="aspect-video bg-black rounded-lg overflow-hidden">
+            <div ref={playerFrameRef} className="relative aspect-video bg-black rounded-lg overflow-hidden">
               {currentUrl ? (
                 <PlayerShell
                   url={currentUrl}
@@ -421,6 +431,7 @@ function WatchContent() {
                     playerApiRef.current = api;
                     const v = document.querySelector('video');
                     partyVideoRef.current = v instanceof HTMLVideoElement ? v : null;
+                    setEnhanceVideo(v instanceof HTMLVideoElement ? v : null);
                   }}
                   onRecordSegment={handleRecordSegment}
                   episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
@@ -453,6 +464,28 @@ function WatchContent() {
                     </p>
                   )}
                 </div>
+              )}
+              {/* 画质增强：Anime4K（WebGPU）优先，不支持的设备自动回退到基础增强。
+                  档位来自设置里的「画质增强」，默认关闭。 */}
+              {currentUrl && enhanceVideo && store.enhanceMode !== 'off' && (
+                store.enhanceMode === 'anime4k' && !enhanceFallback ? (
+                  <Anime4KLayer
+                    video={enhanceVideo}
+                    strength="quality"
+                    onStatus={(s) => {
+                      // WebGPU 不可用或初始化失败时降级到基础增强，避免黑屏
+                      if (!s.ok) setEnhanceFallback(true);
+                    }}
+                  />
+                ) : (
+                  <AnimeEnhanceLayer
+                    video={enhanceVideo}
+                    enabled
+                    strength="light"
+                    onToggle={() => {}}
+                    onStrengthChange={() => {}}
+                  />
+                )
               )}
             </div>
 

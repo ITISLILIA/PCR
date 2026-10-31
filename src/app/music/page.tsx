@@ -18,8 +18,7 @@ import { SiteFooter } from '@/components/site-footer';
 import { MusicPlayerBar } from '@/components/music-player-bar';
 import { MusicFullscreen } from '@/components/music-fullscreen';
 import { MusicErrorBoundary } from '@/components/music-error-boundary';
-import { MusicStage } from '@/components/music-stage';
-import { MusicStageLyric } from '@/components/music-stage-lyric';
+
 import { MusicTrackRow, rowCover } from '@/components/music-track-row';
 import { RecommendPlaylists } from '@/components/music-recommend-playlists';
 import { PartyPanel } from '@/components/party-panel';
@@ -169,8 +168,6 @@ function MusicPageContent() {
 
   const abortRef = useRef<AbortController | null>(null);
   const currentTrack = useMusicPlayer((s) => s.track);
-  const stageMode = useMusicPlayer((s) => s.stageMode);
-  const setStageMode = useMusicPlayer((s) => s.setStageMode);
 
   // SONORA 键盘快捷键：空格播放暂停 / ←→ ±5s / ↑↓ 切歌 / L 歌词模式 / F 沉浸模式 / Esc 退出
   useEffect(() => {
@@ -200,23 +197,24 @@ function MusicPageContent() {
           e.preventDefault();
           actions.prev();
           break;
-        case 'l':
-        case 'L':
-          setStageMode(st.stageMode === 'lyric' ? 'standard' : 'lyric');
-          break;
         case 'f':
         case 'F':
           st.setFullscreen(!st.fullscreen);
           break;
         case 'Escape':
-          if (st.stageMode !== 'standard') setStageMode('standard');
+          if (st.fullscreen) st.setFullscreen(false);
+          break;
+        case 'l':
+        case 'L':
+          // 只保留沉浸模式：L 直接进/出沉浸页（原歌词模式已移除）
+          st.setFullscreen(!st.fullscreen);
           break;
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // actions 是模块级单例（引用恒定），eslint 需显式声明
-  }, [setStageMode, actions]);
+  }, [actions]);
 
   // —— 设备互连推送消费（tv-device-link-receiver 存入）——
   // payload: {kind:'music', title, artist?, source?}：按歌名搜索后自动播第一首（匹配歌手优先）
@@ -592,8 +590,8 @@ function MusicPageContent() {
             <TvMusicStage />
           </div>
         )}
-        {/* 三模式舞台：standard=中央大封面 / lyric=大歌词 / immersive=全屏页（MusicFullscreen 承担） */}
-        {!isTv && (stageMode === 'lyric' ? <MusicStageLyric /> : <MusicStage />)}
+        {/* 需求（2026-11-01）：只保留沉浸模式。standard/lyric 舞台不再渲染，
+            收听交互全部由底部播放条 + 全屏沉浸页（MusicFullscreen）承担。 */}
 
         {/* 搜索区 */}
         <div className="flex flex-col gap-2.5">
@@ -1021,12 +1019,14 @@ function PlaylistPanel({
         playlistId = rd.id as string;
         // 用户主页：拿「喜欢的音乐」等歌单列表，取第一个（该用户的主歌单）
         if (rd.kind === 'user' && rd.platform === 'netease') {
+          // 必须走服务端接口：浏览器直连 music.163.com 是跨域且缺 Referer 会被拒，
+          // 返回空列表 -> 误报「该用户暂无可导入的歌单」。
           const up = await fetch(
-            `https://music.163.com/api/user/playlist?uid=${encodeURIComponent(playlistId)}&limit=1`
+            '/api/music/user-playlists?uid=' + encodeURIComponent(playlistId)
           ).then((r) => r.json()).catch(() => null);
-          const first = up?.playlist?.[0];
+          const first = up?.playlists?.[0];
           if (!first?.id) {
-            toast('该用户暂无可导入的歌单', 'info');
+            toast(up?.error || '该用户暂无可导入的歌单', 'info');
             return;
           }
           playlistId = String(first.id);
