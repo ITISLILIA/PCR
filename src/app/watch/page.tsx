@@ -148,14 +148,27 @@ function WatchContent() {
     toast(next ? '已加入收藏，在「收藏」里可找到' : '已取消收藏', 'success');
   };
 
-  // 当前播放地址：优先取剧集列表中的当前集，其次直连 URL 参数
+  // 当前播放地址：优先取剧集列表中的当前集，其次直连 URL 参数。
+  // 小北 main 源每集带多平台候选（episodeCandidates）：用户选了具体平台时，
+  // 用该平台对应的播放地址（可实现「同一集切换解析平台」）。
+  const episodeCandidates = useMemo(
+    () => (detailQuery.data as { episodeCandidates?: { platform: string; url: string }[][] } | undefined)
+      ?.episodeCandidates ?? [],
+    [detailQuery.data]
+  );
+  const platformParam = (searchParams.get('platform') || '').trim();
   const currentUrl = useMemo(() => {
     if (episodes.length > 0) {
       const idx = Math.min(Math.max(indexParam, 0), episodes.length - 1);
+      const cands = episodeCandidates[idx];
+      if (platformParam && Array.isArray(cands)) {
+        const hit = cands.find((c) => c.platform === platformParam);
+        if (hit?.url) return hit.url;
+      }
       return episodes[idx] || directUrl;
     }
     return directUrl;
-  }, [episodes, indexParam, directUrl]);
+  }, [episodes, episodeCandidates, indexParam, directUrl, platformParam]);
 
   const currentIndex = useMemo(() => {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
@@ -529,6 +542,48 @@ function WatchContent() {
                 </button>
               )}
             </div>
+            {/* 小北 main 源：同一集的多个解析平台，可切换（解决「某平台解析失败」） */}
+            {(() => {
+              const cands = episodeCandidates[currentIndex];
+              if (!Array.isArray(cands) || cands.length <= 1) return null;
+              const PLAT_LABEL: Record<string, string> = {
+                qq: '腾讯', qiyi: '爱奇艺', youku: '优酷', bilibili: 'B站', mgtv: '芒果',
+              };
+              return (
+                <div className="mb-2.5">
+                  <div className="flex items-center gap-1.5 mb-1.5 flex-wrap">
+                    <span className="text-[11px] text-faint">解析平台</span>
+                    {cands.map((c) => {
+                      const active = (platformParam || cands[0]?.platform) === c.platform;
+                      return (
+                        <button
+                          key={c.platform}
+                          type="button"
+                          onClick={() => {
+                            if (c.platform === platformParam) return;
+                            const sp = new URLSearchParams(searchParams.toString());
+                            sp.set('platform', c.platform);
+                            router.replace(`?${sp.toString()}`, { scroll: false });
+                          }}
+                          data-tv-focusable
+                          className={
+                            'px-2 py-0.5 rounded text-[11px] border transition-colors ' +
+                            (active
+                              ? 'border-accent/50 bg-accent/15 text-accent'
+                              : 'border-line text-faint hover:text-muted hover:border-line/80')
+                          }
+                        >
+                          {PLAT_LABEL[c.platform] || c.platform}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10px] text-faint leading-relaxed">
+                    某平台解析失败时，可切换到其他平台（同集不同来源）。
+                  </p>
+                </div>
+              );
+            })()}
             {episodes.length === 0 ? (
               detailQuery.isLoading ? (
                 <LoadingState />

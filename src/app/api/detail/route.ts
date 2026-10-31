@@ -4,10 +4,24 @@ import { cmsRequestHeaders, parseDetail, parseDetailPageHtml } from '@/lib/cms-p
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { fetchFlyDetail } from '@/lib/source/flymusics';
 import { resolveOfficialPageToM3u8 } from '@/lib/source/jxvip6';
+import { encryptPlayPayload } from '@/lib/source/flymusics-playload';
+import { extractAlignedEpisodesWithSources } from '@/lib/source/flymusics-episodes';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SourceConfig, VideoDetail } from '@/lib/types';
 
 export const runtime = 'nodejs';
+
+/**
+ * 构造小北真实播放地址（用户实测给出的正确格式，2026-10-31）：
+ *   videojx.bfmzdx.cn/?url=<urlencode( tyjxbox.bfmzdx.cn/?url=v2.<加密载荷>&v=<ts> )>
+ * 两层结构：内层 tyjxbox 是播放器页（v2 载荷 = encryptApiPayload({url: 平台页})），
+ * 外层 videojx 是「小北云解析」，负责真正调起解析并出流——直接开 tyjxbox 会「播放失败」。
+ */
+function buildTyjxboxPlayerUrl(officialPageUrl: string): string {
+  const payload = encryptPlayPayload({ url: officialPageUrl });
+  const inner = `https://tyjxbox.bfmzdx.cn/?url=v2.${payload}&v=${Date.now()}`;
+  return `https://videojx.bfmzdx.cn/?url=${encodeURIComponent(inner)}`;
+}
 
 /** 详情结果短缓存：换源测速/多人观看同一影片时避免重复打上游 */
 const DETAIL_CACHE_TTL = 60 * 1000;
@@ -69,6 +83,8 @@ export async function GET(req: Request) {
       const flyCached = getCache<VideoDetail>(flyCacheKey);
       if (flyCached) return NextResponse.json(flyCached);
       const flyDetail = await fetchFlyDetail(flySource, id);
+      // 每集的多平台备选（main 源 5 平台），前端播放页可切换
+      const alignedCandidates = flySource === 'main' ? (((flyDetail as unknown as { alignedSources?: { sources: { platform: string; url: string }[][] } }).alignedSources ?? []) as { sources: { platform: string; url: string }[] }[]) : [];
       if (!flyDetail || flyDetail.episodes.length === 0) {
         return NextResponse.json({ error: '未找到播放资源' }, { status: 404 });
       }
@@ -92,9 +108,13 @@ export async function GET(req: Request) {
               const r = await resolveOfficialPageToM3u8(ep.url, ep.platform);
               return r
                 ? { url: r.m3u8Url, state: 'ok' as const }
-                : { url: ep.url, state: 'failed' as const };
+                : { url: buildTyjxboxPlayerUrl(ep.url), state: 'iframe' as const };
             } catch {
-              return { url: ep.url, state: 'failed' as const };
+              // jxvip6 解析失败不代表不能播：小北真实播放路径是 tyjxbox 播放器页
+              // （v2.<加密载荷>），它内部按平台分流到 xnxstd 家族解析 API，
+              // 5 平台实测全部 200（qq/youku/mgtv/bilibili/qiyi）。
+              // 直接把 tyjxbox 播放器地址给前端 iframe 播放。
+              return { url: buildTyjxboxPlayerUrl(ep.url), state: 'iframe' as const };
             }
           })
         );
@@ -106,12 +126,25 @@ export async function GET(req: Request) {
           episodeParseState?: string[];
           /** 解析失败集中在哪些平台 —— 前端用来给出「该平台解析服务不可用」的具体说明 */
           unresolvedPlatforms?: string[];
+          /** 每集的多平台备选：videojx 两层播放地址，前端播放页可切换平台 */
+          episodeCandidates?: { platform: string; url: string }[][];
         };
+        enriched.episodeCandidates = alignedCandidates.map((cand, i) =>
+          cand.sources.map((src2) => ({
+            platform: src2.platform,
+            // 与 states 逻辑一致：主来源 jxvip6 成功用直链，否则给 videojx 两层兜底
+            url:
+              states[i]?.state === 'ok' && src2.platform === flyDetail.episodePlatforms[i]?.platform
+                ? states[i].url
+                : buildTyjxboxPlayerUrl(src2.url),
+          }))
+        );
         enriched.parseRequired = !anyResolved;
         enriched.episodeParseState = states.map((s) => s.state);
         const badPlatforms = new Set<string>();
         states.forEach((s, i) => {
-          if (s.state === 'failed') {
+          // 'iframe' = 已给 tyjxbox 播放器兜底地址，不算失败
+          if (s.state === 'unresolved') {
             const p = flyDetail.episodePlatforms[i]?.platform;
             if (p) badPlatforms.add(p);
           }

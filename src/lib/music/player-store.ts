@@ -185,7 +185,10 @@ export const useMusicPlayer = create<MusicPlayerState>((set, get) => ({
   refresh: { ...IDLE_REFRESH },
   fullscreen: false,
   stageMode: 'standard',
-  lyricOn: readLyricPrefs().on,
+  // 需求（2026-10-31）：音乐主页不要常显歌词——它会把搜索/榜单/歌单内容挤走，
+  // 且无曲目时留下歌名占位。歌词仍可在「全屏沉浸模式」里开启（用户主动点）。
+  // 此前 readLyricPrefs().on 默认开，导致主页一直挂歌词预览。
+  lyricOn: false,
   lyricSize: readLyricPrefs().size,
   lyricOffset: readLyricPrefs().offset,
   lyricBilingual: readLyricPrefs().bilingual,

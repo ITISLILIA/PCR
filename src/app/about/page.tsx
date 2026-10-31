@@ -29,6 +29,15 @@ export default function AboutPage() {
         </section>
 
         <section>
+          <h2 className="text-base font-semibold text-content mb-2.5">版本</h2>
+          <p className="text-sm text-muted">
+            当前客户端版本见
+            <a href="/about/version" className="text-accent hover:underline mx-1">版本详情</a>
+            页面；开源代码与下载见 GitHub 仓库 ITISLILIA/PCR。
+          </p>
+        </section>
+
+        <section>
           <h2 className="text-base font-semibold text-content mb-2.5">隐私与数据</h2>
           <p className="text-sm text-muted leading-relaxed">
             你的搜索历史、观看进度等数据仅保存在本设备浏览器中（IndexedDB），不会上传到服务器。

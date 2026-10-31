@@ -54,20 +54,43 @@ import { registerPlayerHandle } from './music-player-actions';
 import { MusicLyricPanel } from './music-lyric-panel';
 import { MusicQueuePanel } from './music-queue-panel';
 
-/** 进度条拖动时的本地值（避免拖动中每帧被 store 回滚） */
-function useSeekingValue(current: number, duration: number) {
+/**
+ * 进度条拖动时的本地值（避免拖动中每帧被 store 回滚）。
+ *
+ * 关键：WebView 里 pointerup/pointercancel 经常丢失（手指抬起事件不到 DOM），
+ * 单纯依赖 pointer 事件会让 dragging 卡在 true，进度条停在拖动值或反过来被
+ * currentTime 拉回——用户感觉「拖不动」。因此加两条保险：
+ *   1) 任何一次 input/change 都把 dragging 置为 true（不等 pointerdown）
+ *   2) 超时 1200ms 无新输入自动结束拖动（兜底，避免永久卡住）
+ */
+function useSeekingValue(current: number, duration: number, onCommit?: (v: number) => void) {
   const [dragging, setDragging] = useState(false);
   const [value, setValue] = useState(0);
+  const lastInputRef = useRef(0);
+  const draggingRef = useRef(false);
+  useEffect(() => { draggingRef.current = dragging; }, [dragging]);
   useEffect(() => {
     if (!dragging) setValue(current);
   }, [current, dragging]);
+  // 兜底：拖动中超过 1.2s 没有新输入就认为松手了
+  useEffect(() => {
+    if (!dragging) return;
+    const t = setInterval(() => {
+      if (Date.now() - lastInputRef.current > 1200) {
+        setDragging(false);
+        if (onCommit) onCommit(value);
+      }
+    }, 300);
+    return () => clearInterval(t);
+  }, [dragging, value, onCommit]);
   return {
     value: dragging ? value : current,
     duration,
     dragging,
-    begin: () => setDragging(true),
-    change: (v: number) => setValue(v),
-    end: () => setDragging(false),
+    // 不依赖 pointerdown：任何输入都进入拖动态
+    begin: () => { lastInputRef.current = Date.now(); setDragging(true); },
+    change: (v: number) => { lastInputRef.current = Date.now(); setDragging(true); setValue(v); },
+    end: () => { setDragging(false); if (onCommit) onCommit(value); },
   };
 }
 
@@ -442,7 +465,15 @@ export function MusicPlayerBar() {
   };
 
   const cover = state.cover || trackCoverUrl(track);
-  const progress = useSeekingValue(currentTime, duration);
+  // 拖动结束（或超时兜底）时真正 seek 到目标位置
+  const progress = useSeekingValue(currentTime, duration, (v) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const d = duration || audio.duration || 0;
+    audio.currentTime = Math.max(0, Math.min(v, d));
+    useMusicPlayer.setState({ currentTime: audio.currentTime });
+    if (isShell()) shellMediaSeek(audio.currentTime);
+  });
   const hasTrack = Boolean(track);
 
   // 无曲目时不占位（避免首页底部留白）
@@ -540,11 +571,15 @@ export function MusicPlayerBar() {
             data-tv-focusable
             className="flex-1 h-1.5 accent-[rgb(var(--c-accent))] cursor-pointer"
             onPointerDown={progress.begin}
-            onChange={(e) => {
-              progress.change(Number(e.target.value));
-              seek(Number(e.target.value));
-            }}
+            onInput={(e: React.FormEvent<HTMLInputElement>) => progress.change(Number(e.currentTarget.value))}
+            onChange={(e) => progress.change(Number(e.target.value))}
             onPointerUp={progress.end}
+            onPointerCancel={progress.end}
+            onTouchStart={progress.begin}
+            onTouchEnd={progress.end}
+            onTouchCancel={progress.end}
+            onBlur={progress.end}
+            style={{ touchAction: 'none' }}
             onKeyDown={(e) => {
               // TV 遥控左右键微调 5 秒
               if (e.key === 'ArrowRight') seek(Math.min((duration || 0), progress.value + 5));

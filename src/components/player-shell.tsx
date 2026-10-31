@@ -173,23 +173,20 @@ export function PlayerShell({
   // 仅当有分片真正进入 MSE buffer 后才视为恢复，错误遮罩才能被清除。
   const mediaHealthyRef = useRef(true);
 
-  // —— 平台页 iframe 播放模式（小北 main 源）——
+  // —— tyjxbox 播放器 iframe 模式（小北 main 源）——
   /**
-   * main 源的部分集数是官方平台播放页（v.qq.com / bilibili / youku / mgtv / iqiyi），
-   * 服务端 jxvip6 解析引擎对非腾讯平台长期不可用（实测 5 引擎×5 页面矩阵，
-   * 仅"腾讯页+腾讯引擎"一格成功）。小北自己的网页也不是服务端解析——它把地址
-   * 包进 tyjxbox.bfmzdx.cn/?url= 的 iframe，由对方页面在前端完成解析与播放，
-   * 实测（无头浏览器点击五平台 tab）五路全部出流（B 站为 DASH）。
+   * 服务端 /api/detail 对 jxvip6 解析失败的集数，直接生成小北真实的播放器地址：
+   *   https://tyjxbox.bfmzdx.cn/?url=v2.<加密载荷>&v=<时间戳>
+   * （载荷是 encryptApiPayload({url: 平台页})，与 videox 站点 buildMainPlayableUrl 一致。）
+   * tyjxbox 页面自代 zwplayer/dashjs，按平台分流 xnxstd 家族解析 API，5 平台实测全部可出流。
    *
-   * 因此：url 是官方平台页时，渲染 iframe 播放层替代 HLS，不再走解析。
-   * 代价：iframe 模式没有倍速/跳过片头等增强（对方播放器自理），进度上报也不可用。
+   * url 已是 tyjxbox 地址时渲染 iframe 播放层替代 HLS。
+   * 代价：iframe 模式没有倍速/跳过片头等增强（对方播放器自理），进度上报不可用。
    */
-  const isPlatformPageUrl = (u: string): boolean =>
-    /^https:\/\/(www\.)?(v\.qq\.com|youku\.com|v\.youku\.com|mgtv\.com|www\.mgtv\.com|bilibili\.com|www\.bilibili\.com|iqiyi\.com|www\.iqiyi\.com)\//.test(u);
-  const platformPageWrap = (u: string): string =>
-    'https://tyjxbox.bfmzdx.cn/?url=' + encodeURIComponent(u);
-  const isIframeEpisode = isPlatformPageUrl(url);
-  const iframeSrc = isIframeEpisode ? platformPageWrap(url) : null;
+  const isTyjxboxPlayerUrl = (u: string): boolean =>
+    /^https:\/\/tyjxbox\.bfmzdx\.cn\/\?url=v2\./.test(u);
+  const isIframeEpisode = isTyjxboxPlayerUrl(url);
+  const iframeSrc = isIframeEpisode ? url : null;
   const playbackStartedRef = useRef(false);
   // 起播阶段的 video 元素级错误允许自愈重试一次（重建 hls/MSE）
   const videoErrorRetryUsedRef = useRef(false);
@@ -1181,8 +1178,8 @@ export function PlayerShell({
   // —— 换集：仅切换 HLS 源，不重建播放器（保留网页全屏等状态） ——
   const firstUrlRef = useRef(true);
   useEffect(() => {
-    // 官方平台页走 iframe 层（见上方 isPlatformPageUrl），HLS 不参与
-    if (isPlatformPageUrl(url)) return;
+    // tyjxbox 播放器地址走 iframe 层（见上方 isTyjxboxPlayerUrl），HLS 不参与
+    if (isTyjxboxPlayerUrl(url)) return;
     // 挂载时的首次由创建 effect 的 customType 触发，跳过避免重复加载
     if (firstUrlRef.current) { firstUrlRef.current = false; return; }
     loadEpisode(url);

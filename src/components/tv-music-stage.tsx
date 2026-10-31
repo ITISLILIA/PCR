@@ -1,12 +1,8 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { parseLyricPair, findActiveLine, type LrcLine } from '@/lib/music/lrc-parse';
-import { musicApi, trackCoverUrl, coverProxyUrl } from '@/lib/music/api-client';
+import { trackCoverUrl, coverProxyUrl } from '@/lib/music/api-client';
 import { useMusicPlayer } from '@/lib/music/player-store';
 import { useMusicPlayerActions } from '@/components/music-player-actions';
-import type { MusicLyric } from '@/lib/types';
-import { lyricScrollTopFor } from '@/lib/tv-focus';
 import { cn } from '@/lib/utils';
 
 /**
@@ -28,46 +24,7 @@ export function TvMusicStage() {
   const actions = useMusicPlayerActions();
   const seek = actions.seek;
 
-  const [lyricLines, setLyricLines] = useState<LrcLine[]>([]);
-  const [lyricNote, setLyricNote] = useState<string | null>(null);
-  const boxRef = useRef<HTMLDivElement>(null);
-
-  // 换歌即拉歌词（失败只提示，不阻断播放）
-  useEffect(() => {
-    if (!track) {
-      setLyricLines([]);
-      setLyricNote(null);
-      return;
-    }
-    let cancelled = false;
-    setLyricNote(null);
-    musicApi
-      .lyric(track)
-      .then((data: { lyric: MusicLyric; error?: string }) => {
-        if (cancelled) return;
-        const parsed = parseLyricPair(data.lyric?.lrc, data.lyric?.tlyric);
-        setLyricLines(parsed.lines ?? []);
-        if (!(parsed.lines ?? []).length) setLyricNote(data.error || '该曲目暂无歌词');
-      })
-      .catch(() => {
-        if (!cancelled) setLyricNote('歌词加载失败（不影响播放）');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [track]);
-
-  const activeLine = useMemo(() => findActiveLine(lyricLines, position), [lyricLines, position]);
-
-  // 当前行自动滚到容器上 1/3 处
-  useEffect(() => {
-    const box = boxRef.current;
-    if (!box || activeLine < 0) return;
-    const el = box.querySelector<HTMLElement>('[data-line="' + activeLine + '"]');
-    if (!el) return;
-    const target = lyricScrollTopFor({ scrollTop: box.scrollTop, clientHeight: box.clientHeight }, el.offsetTop, el.offsetHeight);
-    box.scrollTo({ top: target, behavior: 'smooth' });
-  }, [activeLine]);
+  // 歌词常显面板已按需求移除：歌词会挤占听歌页内容。全屏模式里仍可看歌词。
 
   const coverUrl = trackCoverUrl(track) ?? useMusicPlayer.getState().cover ?? undefined;
   const cover = coverUrl ? coverProxyUrl(coverUrl) ?? coverUrl : undefined;
@@ -110,37 +67,6 @@ export function TvMusicStage() {
           <BigButton label="快进 10 秒" onClick={() => seek(Math.min(duration || 0, position + 10))}>+10s</BigButton>
         </div>
         <p className="text-xs text-faint mt-4">遥控：◀ ▶ 移动焦点 · OK 播放/暂停 · 歌词行 OK 跳句</p>
-      </div>
-
-      <div
-        ref={boxRef}
-        role="list"
-        aria-label="歌词"
-        className="relative h-[20rem] xl:h-[28rem] overflow-y-auto rounded-xl bg-surface px-4 py-10 scrollbar-thin"
-      >
-        {lyricLines.length === 0 ? (
-          <p className="text-center text-muted mt-24">{lyricNote ?? '正在加载歌词…'}</p>
-        ) : (
-          <div className="space-y-3">
-            {lyricLines.map((line, i) => (
-              <button
-                key={line.time + '-' + i}
-                type="button"
-                role="listitem"
-                data-line={i}
-                data-tv-focusable
-                onClick={() => seek(line.time)}
-                className={cn(
-                  'block w-full text-center leading-relaxed transition-all duration-200 rounded-lg px-2 py-1',
-                  i === activeLine ? 'text-accent text-2xl font-semibold' : 'text-muted text-lg opacity-70'
-                )}
-              >
-                {line.text || '·'}
-                {line.translation ? <span className="block text-sm text-faint mt-0.5">{line.translation}</span> : null}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
     </section>
   );
