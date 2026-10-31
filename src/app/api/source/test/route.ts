@@ -3,6 +3,7 @@ import { guardRequest } from '@/lib/api-guard';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import { fetchUpstream } from '@/lib/fetch-utils';
 import { parseSearchList } from '@/lib/cms-parser';
+import { runSearchBatch } from '@/lib/source/flymusics-search';
 
 export const runtime = 'nodejs';
 
@@ -18,6 +19,28 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
   }
+  // 小北源（flymusics:main / flymusics:backup）是伪协议，不是 http 地址：
+  // 走它自己的 search_batch 协议测活，判定标准是「该路源是否返回结果」。
+  // 之前这里只认 http(s)，导致源管理里点测活直接报「无效的源地址」——
+  // 明明搜索可用，用户却以为源坏了。
+  if (/^flymusics:(main|backup)$/.test(url)) {
+    const want = url.slice('flymusics:'.length);
+    const start = Date.now();
+    try {
+      let list: Record<string, unknown>[] = [];
+      await runSearchBatch('测试', (hit) => {
+        if (hit.source === want) list = hit.list;
+      });
+      return NextResponse.json({ ok: true, ms: Date.now() - start, count: list.length });
+    } catch (err) {
+      return NextResponse.json({
+        ok: false,
+        ms: Date.now() - start,
+        error: err instanceof Error ? err.message : '小北源测活失败',
+      });
+    }
+  }
+
   if (!/^https?:\/\//.test(url)) {
     return NextResponse.json({ error: '无效的源地址' }, { status: 400 });
   }
