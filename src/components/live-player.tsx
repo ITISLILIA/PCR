@@ -147,6 +147,12 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, onVideoRe
     /** HLS 直播参数：小缓冲、快速追帧；与点播（大缓冲、进度恢复）刻意区分 */
     const setupHls = (video: HTMLVideoElement, mediaUrl: string, stage: 'direct' | 'proxy') => {
       cleanupEngines();
+      // 仅同源代理可安全设 crossOrigin（代理会补 CORS 头）；直连外部 CDN 必须清掉，
+      // 否则浏览器直接拒绝加载媒体。
+      try {
+        if (stage === 'proxy') video.crossOrigin = 'anonymous';
+        else if (video.hasAttribute('crossorigin')) video.removeAttribute('crossorigin');
+      } catch { /* 忽略 */ }
       let liveNetRetryCount = 0;
       let mediaRecoverCount = 0;
       const hlsConfig: Partial<HlsConfig> = {
@@ -337,10 +343,10 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, onVideoRe
       },
     });
     artRef.current = art;
-    // 画质增强（WebGPU）上传纹理要求 video 带 CORS；直播流统一走同源代理，设为 anonymous 安全
-    try {
-      if (art.video) art.video.crossOrigin = 'anonymous';
-    } catch { /* 忽略：个别环境只读 */ }
+    // 注意：**不要**在这里无条件设置 crossOrigin。
+    // 央视等 CDN 直连时不返回 CORS 头，给 <video> 设 crossOrigin='anonymous' 会让浏览器
+    // 直接拒绝加载（连 hls.js 的代理回退都拿不到媒体）——直播「全都看不了」的根因。
+    // 只有真正走同源代理时才由 setupHls 内部设置（同源代理带 CORS 头）。
     // 把底层 <video> 交给画质增强层；销毁时清空，避免增强层持有已卸载元素
     onVideoReady?.(art.video ?? null);
     art.on('video:loadedmetadata', () => {

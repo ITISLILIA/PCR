@@ -409,18 +409,39 @@ export const useAppStore = create<AppState>()(
       setSelectedKeys: (keys) => set({ selectedKeys: keys }),
 
       setEnvSources: (list) => {
-        // 预置源首次出现时自动勾选（开箱即搜）；用户此后取消勾选不会被反复勾回
+        // 预置源首次出现时自动勾选（开箱即搜）；用户此后取消勾选不会被反复勾回。
+        //
+        // 关键：env_* 的 key 是按下标生成的，部署者改 DEFAULT_SOURCES 后**同一个 key 可能
+        // 指向完全不同的源**（例如 2.0.12 把 env_0~env_4 从「极速·无广告」换成了
+        // 「腾讯/优酷/芒果/B站/爱奇艺 4K无广告」）。此时 envKeysSeen 里已有该 key，
+        // 若只看 key 判断新旧，新源永远不会被自动勾选 → 用户看到「源存在但不参与搜索」。
+        // 因此把「key + url」一起作为身份指纹。
+        const prevByKey = new Map(get().envSources.map((s) => [s.key, s.url]));
         const seen = new Set(get().envKeysSeen);
-        const freshKeys = list.map((s) => s.key).filter((k) => !seen.has(k));
-        // 成人内容过滤开启时，成人预置源不自动勾选
+        const changed: string[] = [];
+        const freshKeys = list
+          .filter((s) => {
+            const prevUrl = prevByKey.get(s.key);
+            if (prevUrl !== undefined && prevUrl !== s.url) {
+              changed.push(s.key); // 同 key 换了源：视为新源
+              return true;
+            }
+            return !seen.has(s.key);
+          })
+          .map((s) => s.key);
+        // 内容过滤开启时，受限预置源不自动勾选
         const toSelect = freshKeys.filter((k) => {
           const src = list.find((s) => s.key === k);
           return !src?.isAdult || !get().yellowFilter;
         });
+        // 换源的 key：清掉自动停用记录（旧源的超时/失败不该连累新源）
+        if (changed.length > 0) {
+          for (const k of changed) useAppStore.getState().clearSourceHealth(k);
+        }
         set({
           envSources: list,
-          envKeysSeen: [...get().envKeysSeen, ...freshKeys],
-          selectedKeys: [...get().selectedKeys, ...toSelect],
+          envKeysSeen: [...get().envKeysSeen, ...freshKeys.filter((k) => !seen.has(k))],
+          selectedKeys: [...new Set([...get().selectedKeys, ...toSelect])],
         });
       },
 
@@ -867,12 +888,31 @@ export const useAppStore = create<AppState>()(
       // v7：片尾结束也并入同一开关（不再单独提供 autoSkipOutro）。
       // v8：订阅新增 refreshDays / failStreak——两者都缺省即「纯手动 + 无失败记录」，
       //     与旧行为完全一致，因此无需改写存量数据，仅借版本号让 migrate 跑一遍。
+      // v9：预置源身份从「只看 key」改为「key + url」。2.0.12 把 env_0~env_4 从
+      //     极速（无广告）/极速（直链）换成了腾讯/优酷/芒果/B站/爱奇艺 4K无广告，
+      //     key 不变而 url 全变，老用户因 envKeysSeen 里已有这些 key 而永远不勾选它们，
+      //     表现为「源列表里能看到平台源，但搜索时不参与，超时禁用里也没有」。
+      //     这里清掉 envKeysSeen，让 setEnvSources 重新按新源的身份自动勾选一次。
       // 此前未声明 version 的存量数据会被视为 v0 并走 migrate 补齐。
-      version: 8,
+      version: 9,
       migrate: (persisted, version) => {
         const state = { ...((persisted ?? {}) as Partial<AppState>) };
         if (!Array.isArray(state.liveRecent)) state.liveRecent = [];
         if (!Array.isArray(state.liveSubscriptions)) state.liveSubscriptions = [];
+
+        // v9：预置源 key 复用导致新源未被自动勾选（见上方版本说明）。
+        // 同时清掉 env_* 的健康记录——那些失败/超时是旧源（极速·无广告等）留下的，
+        // 挂到新源上会让平台源一上来就被自动停用。
+        if (version < 9) {
+          state.envKeysSeen = [];
+          if (state.sourceHealth && typeof state.sourceHealth === 'object') {
+            const health = { ...(state.sourceHealth as Record<string, unknown>) };
+            for (const k of Object.keys(health)) {
+              if (k.startsWith('env_')) delete health[k];
+            }
+            state.sourceHealth = health as typeof state.sourceHealth;
+          }
+        }
 
         // v3 的片头/片尾双标记 → v4 的 segments（纯函数，脏数据在内部丢弃）
         state.skipMarks = migrateSkipMarks(
