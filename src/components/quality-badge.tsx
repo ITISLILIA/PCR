@@ -16,6 +16,7 @@ export function QualityBadge({
   loading,
   onRetry,
   showReason,
+  fallbackLabel,
   className,
 }: {
   entry?: QualityEntry;
@@ -24,10 +25,26 @@ export function QualityBadge({
   onRetry?: () => void;
   /** 就地显示失败原因（超时/防盗链/无资源）：触屏看不到 tooltip，需要可见文案 */
   showReason?: boolean;
+  /**
+   * 无探测结论时改用这个标签（而不是「未知」/「未测到」）。
+   * 平台拆分源（flymusics:qq 等）的分辨率由 tyjxbox 播放器内部决定，服务端测不到，
+   * 但它们本身就以 4K 源提供，直接显示「4K」比「未测到」准确得多。
+   */
+  fallbackLabel?: string;
   className?: string;
 }) {
   const view = describeQualityBadge(entry, loading);
-  if (!view) return null;
+  if (!view) {
+    if (!fallbackLabel) return null;
+    return (
+      <span
+        className={cn('tag font-medium shrink-0 bg-accent/15 text-accent', className)}
+        title={`该源由播放器提供 4K 清晰度（服务端无法预探测具体分辨率）`}
+      >
+        {fallbackLabel}
+      </span>
+    );
+  }
 
   if (view.kind === 'loading') {
     return (

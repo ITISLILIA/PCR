@@ -71,22 +71,28 @@ function str(v: unknown): string | undefined {
  * 返回 PCR VideoDetail（episodes 为分集直链）；失败时返回 null 并由调用方给中文错误。
  * 搜索（search_batch_* + proof）见 ./flymusics-search。
  */
-export async function fetchFlyDetail(
-  source: FlySource,
-  ids: string
-): Promise<FlyDetailResult | null> {
-  // 与搜索共用同一套重试：上游对短时间重复请求会回 522（软限流），
-  // 且实测存在偶发 fetch failed 的网络瞬断。detail 此前完全没有重试，
-  // 导致「搜到了片、点进去却 502」——必须和 search 一视同仁。
+/**
+ * 上游 detail 结果缓存（按 ids，60s）。
+ *
+ * 5 个平台拆分源（qq/youku/mgtv/bilibili/qiyi）过滤的是**同一份**上游数据，
+ * 此前每个源都独立打一次上游：一次换源面板展开就会并发 5 个请求，
+ * 小北上游对短时重复请求软限流（522），于是「未测到 / 看不了」。
+ * 这里缓存原始 vod 数据，平台过滤只做本地筛选。
+ */
+const UPSTREAM_TTL_MS = 60 * 1000;
+const upstreamCache = new Map<string, { at: number; vod: MacCmsVod }>();
+
+async function fetchUpstreamVod(ids: string): Promise<MacCmsVod | null> {
+  const cached = upstreamCache.get(ids);
+  if (cached && Date.now() - cached.at < UPSTREAM_TTL_MS) return cached.vod;
+
   const delays = [600, 1800];
   let payload: unknown;
   let lastErr: unknown;
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
-      // 上游只认 main/backup：平台拆分是本地过滤（qq/youku/... 由本函数后续按平台筛分集），
-      // 绝不能把平台名当 source 发给上游——那会被拒并返回 HTTP 400。
-      const upstreamSource = isFlyPlatform(source) ? 'main' : source;
-      const body = encryptApiPayload({ action: 'detail', source: upstreamSource, ids });
+      // 上游只认 main/backup：平台拆分是本地过滤，绝不能把平台名当 source 发上游（会 400）
+      const body = encryptApiPayload({ action: 'detail', source: 'main', ids });
       const res = await fetchUpstream(FLY_ENDPOINT, {
         method: 'POST',
         headers: flyRequestHeaders(),
@@ -117,6 +123,19 @@ export async function fetchFlyDetail(
   const list = (payload as { list?: unknown })?.list;
   if (!Array.isArray(list) || list.length === 0) return null;
   const vod = list[0] as MacCmsVod;
+  upstreamCache.set(ids, { at: Date.now(), vod });
+  if (upstreamCache.size > 200) upstreamCache.clear();
+  return vod;
+}
+
+export async function fetchFlyDetail(
+  source: FlySource,
+  ids: string
+): Promise<FlyDetailResult | null> {
+  // 5 个平台拆分源过滤的是同一份上游数据，统一走 fetchUpstreamVod 的 60s 缓存，
+  // 避免一次换源面板展开就并发 5 个上游请求（会触发软限流 522）。
+  const vod = await fetchUpstreamVod(ids);
+  if (!vod) return null;
   const allPlatforms = extractEpisodesWithPlatform(
     str(vod.vod_play_from),
     str(vod.vod_play_url) ?? ''
@@ -125,6 +144,9 @@ export async function fetchFlyDetail(
   const episodePlatforms = isFlyPlatform(source)
     ? allPlatforms.filter((e) => (e.platform || '').toLowerCase() === source)
     : allPlatforms;
+  // 该平台在这部片里没有任何分集：视为「本平台无此资源」。
+  // 若返回空数组，前端会把它当成「有源但播放失败」，列表里留下一个永远打不开的条目。
+  if (isFlyPlatform(source) && episodePlatforms.length === 0) return null;
   const episodes = episodePlatforms.map((e) => e.url);
   // 每集多平台备选（切平台 UI 用）；source 为具体平台时只保留该平台
   const allAligned = extractAlignedEpisodesWithSources(

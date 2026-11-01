@@ -57,6 +57,47 @@ function isTimeoutError(err: unknown): boolean {
  * 整源受 SEARCH_SOURCE_TIMEOUT_MS 总死线约束。
  * 旧版在浏览器里打满 N 个请求（暴露用户 IP、无法缓存、超时失控），现全部上移。
  */
+/**
+ * 小北搜索批次：按关键词缓存 90 秒，并合流同一关键词的在途请求。
+ *
+ * 背景：源列表里 5 个平台源（腾讯/优酷/芒果/B站/爱奇艺）共享同一套 search_batch 协议。
+ * 若每个源各调一次 runSearchBatch，会并发开出 5 个批次，上游软限流直接 522，
+ * 表现就是「搜索里根本没有小北源」。合流后一次搜索只打一次上游。
+ */
+const FLY_BATCH_TTL_MS = 90 * 1000;
+const flyBatchCache = new Map<string, { at: number; data: Record<string, Record<string, unknown>[]> }>();
+const flyBatchInflight = new Map<string, Promise<Record<string, Record<string, unknown>[]>>>();
+
+async function getFlyBatch(wd: string): Promise<Record<string, Record<string, unknown>[]>> {
+  const key = wd.trim().toLowerCase();
+  const hit = flyBatchCache.get(key);
+  if (hit && Date.now() - hit.at < FLY_BATCH_TTL_MS) return hit.data;
+
+  const running = flyBatchInflight.get(key);
+  if (running) return running;
+
+  const task = (async () => {
+    const data: Record<string, Record<string, unknown>[]> = { main: [], backup: [] };
+    await runSearchBatch(wd, (h) => {
+      if (Array.isArray(h.list)) data[h.source] = h.list as Record<string, unknown>[];
+    });
+    flyBatchCache.set(key, { at: Date.now(), data });
+    // 缓存别无限涨：超过 60 个关键词就清最早的一批
+    if (flyBatchCache.size > 60) {
+      const oldest = [...flyBatchCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 20);
+      for (const [k] of oldest) flyBatchCache.delete(k);
+    }
+    return data;
+  })();
+
+  flyBatchInflight.set(key, task);
+  try {
+    return await task;
+  } finally {
+    flyBatchInflight.delete(key);
+  }
+}
+
 async function searchSource(source: SourceConfig, wd: string): Promise<SourceSearchOutcome> {
   const start = Date.now();
   const finish = (outcome: Omit<SourceSearchOutcome, 'ms'>): SourceSearchOutcome => ({
@@ -69,11 +110,15 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
   if (source.url.startsWith('flymusics:')) {
     try {
       const want = source.url.slice('flymusics:'.length);
+      // 5 个平台拆分源共用同一次上游搜索：各自独立调 runSearchBatch 会并发开
+      // 5 个批次，小北上游对短时间重复请求有软限流（522），结果全部失败、
+      // 用户看到「根本没有小北源」。这里按关键词做 90s 缓存 + 在途合流。
+      const batch = await getFlyBatch(wd);
       let list: Record<string, unknown>[] = [];
-      await runSearchBatch(wd, (hit) => {
+      {
         const wantSource = want === 'backup' || want === 'quark' ? want : 'main';
-        if (hit.source === wantSource) list = hit.list;
-      });
+        list = batch[wantSource] ?? [];
+      }
       return finish({
         sourceKey: source.key,
         ok: true,

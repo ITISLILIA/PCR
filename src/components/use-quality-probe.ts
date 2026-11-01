@@ -184,6 +184,11 @@ export function useQualityProbe(sources?: SourceConfig[]) {
       const now = Date.now();
       const pending = list.filter((target) => {
         const key = qualityKey(target.sourceKey, target.vodId);
+        // 平台拆分源（flymusics:qq 等）：分辨率由 tyjxbox 播放器内部决定，
+        // 服务端 probeQuality 无法得到 height，探测必然超时 → 界面整片「未测到」。
+        // 直接跳过探测，徽章显示源自身的「4K」标记。
+        const src = resolveItem(target)?.source;
+        if (src?.url?.startsWith('flymusics:')) return false;
         if (inflightRef.current.has(key)) return false;
         if (force) return true;
         const known = cached[key] ?? qualitiesRef.current[key];

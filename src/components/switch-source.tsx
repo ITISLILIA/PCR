@@ -422,7 +422,16 @@ export function SwitchSourceModal({
                       <h3 className="text-sm font-semibold text-content truncate" title={c.source.name}>
                         {c.source.name}
                       </h3>
-                      <QualityBadge entry={qualities[qKey]} loading={probing[qKey]} onRetry={() => retry([c.result])} />
+                      <QualityBadge
+                        entry={qualities[qKey]}
+                        loading={probing[qKey]}
+                        onRetry={() => retry([c.result])}
+                        // 平台拆分源：分辨率由 tyjxbox 播放器内部决定，服务端测不到，
+                        // 直接标 4K（这些源本身就是 4K 通道），避免一片「未测到」误导成不可用
+                        fallbackLabel={
+                          String(c.source.url || '').startsWith('flymusics:') ? '4K' : undefined
+                        }
+                      />
                       {isCurrent && (
                         <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent">播放中</span>
                       )}
