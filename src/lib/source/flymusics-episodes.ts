@@ -19,6 +19,40 @@ export interface EpisodeWithPlatform {
  * 保持与 extractEpisodesFromPlayUrl 一致的「优先取含 m3u8 的线路」策略（对 backup 有意义）；
  * 对 main 源（全官方页、无 m3u8）回退第一条线路，但每条都带上对应平台标签。
  */
+/**
+ * 上游 vod_play_from 的平台键归一化。
+ *
+ * 实测该字段的取值并不总是干净的 'qq'/'youku'：可能是 'qq_4k'、'youkuHD'、
+ * 'qq2'、'bilibili4K' 这类带后缀的写法，也可能大小写混杂。此前用 === 精确比较，
+ * 带后缀时全部匹配不上 → 每个平台源过滤后都是空 → 用户看到「未探测到，看不了」，
+ * 而同一部片在小北官网上却能正常播放。
+ *
+ * 规则：取键的首段（按 _ - . 空格 切分），再按前缀归一到五个平台。
+ */
+export type FlyPlatformKey = 'qq' | 'youku' | 'mgtv' | 'bilibili' | 'qiyi';
+
+const PLATFORM_PREFIXES: { key: FlyPlatformKey; aliases: string[] }[] = [
+  { key: 'qq', aliases: ['qq', 'tencent', 'tx'] },
+  { key: 'youku', aliases: ['youku', 'yk'] },
+  { key: 'mgtv', aliases: ['mgtv', 'mango', 'mg'] },
+  { key: 'bilibili', aliases: ['bilibili', 'bili', 'b站'] },
+  { key: 'qiyi', aliases: ['qiyi', 'iqiyi', 'aiqiyi'] },
+];
+
+export function normalizePlatformKey(raw: string | undefined): FlyPlatformKey | undefined {
+  if (!raw) return undefined;
+  const head = raw.toLowerCase().trim().split(/[\s_.\-|]+/)[0];
+  if (!head) return undefined;
+  for (const p of PLATFORM_PREFIXES) {
+    if (p.aliases.includes(head)) return p.key;
+  }
+  // 前缀兜底：'qq2' / 'youkuhd' / 'bilibili4k'
+  for (const p of PLATFORM_PREFIXES) {
+    if (p.aliases.some((a) => head.startsWith(a))) return p.key;
+  }
+  return undefined;
+}
+
 export function extractEpisodesWithPlatform(
   playFrom: string | undefined,
   playUrl: string
@@ -31,7 +65,8 @@ export function extractEpisodesWithPlatform(
 
   // 按平台分组，保留平台键
   const groups: { platform?: string; eps: EpisodeWithPlatform[] }[] = playUrl.split('$$$').map((group, i) => {
-    const platform = fromKeys[i];
+    // 归一化平台键：容忍 qq_4k / youkuHD 等带后缀写法（精确比较会全部漏掉）
+    const platform = normalizePlatformKey(fromKeys[i]);
     const eps: EpisodeWithPlatform[] = group
       .split('#')
       .map((ep): EpisodeWithPlatform | undefined => {
@@ -95,7 +130,8 @@ export function extractAlignedEpisodesWithSources(
     .filter(Boolean);
 
   const groups = playUrl.split('$$$').map((group, i) => ({
-    platform: fromKeys[i],
+    // 与 extractEpisodesWithPlatform 一致：归一化平台键
+    platform: normalizePlatformKey(fromKeys[i]),
     urls: group
       .split('#')
       .map((ep) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractEpisodesWithPlatform } from './flymusics-episodes';
+import { extractEpisodesWithPlatform, normalizePlatformKey } from './flymusics-episodes';
 
 describe('extractEpisodesWithPlatform', () => {
   it('main 源电影：多平台各 1 集 = 同一影片的多来源，合并为 1 集（qq 优先）', () => {
@@ -37,5 +37,41 @@ describe('extractEpisodesWithPlatform', () => {
     const eps = extractEpisodesWithPlatform(from, url);
     expect(eps).toHaveLength(1);
     expect(eps[0].url).toContain('.m3u8');
+  });
+});
+
+describe('normalizePlatformKey', () => {
+  it('干净的平台键原样归一', () => {
+    expect(normalizePlatformKey('qq')).toBe('qq');
+    expect(normalizePlatformKey('youku')).toBe('youku');
+    expect(normalizePlatformKey('bilibili')).toBe('bilibili');
+    expect(normalizePlatformKey('mgtv')).toBe('mgtv');
+    expect(normalizePlatformKey('qiyi')).toBe('qiyi');
+  });
+
+  it('带后缀/大小写/别名都能归一（此前 === 精确比较会全部漏掉）', () => {
+    expect(normalizePlatformKey('QQ')).toBe('qq');
+    expect(normalizePlatformKey('qq_4k')).toBe('qq');
+    expect(normalizePlatformKey('qq2')).toBe('qq');
+    expect(normalizePlatformKey('youkuHD')).toBe('youku');
+    expect(normalizePlatformKey('bilibili4K')).toBe('bilibili');
+    expect(normalizePlatformKey('iqiyi')).toBe('qiyi');
+    expect(normalizePlatformKey('mango')).toBe('mgtv');
+    expect(normalizePlatformKey('tencent')).toBe('qq');
+  });
+
+  it('认不出的键返回 undefined，不会误判成某个平台', () => {
+    expect(normalizePlatformKey('dyttm3u8')).toBeUndefined();
+    expect(normalizePlatformKey('')).toBeUndefined();
+    expect(normalizePlatformKey(undefined)).toBeUndefined();
+  });
+
+  it('带后缀的平台键仍能按平台过滤出分集', () => {
+    const from = 'qq_4k$$$youkuHD';
+    const url = '正片$https://v.qq.com/a.html$$$正片$https://v.youku.com/b.html';
+    const eps = extractEpisodesWithPlatform(from, url);
+    expect(eps).toHaveLength(1);
+    // 归一化后应识别为 qq 与 youku，能按位置对齐
+    expect(['qq', 'youku']).toContain(eps[0].platform);
   });
 });
