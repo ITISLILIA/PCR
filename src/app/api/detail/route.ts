@@ -13,15 +13,20 @@ import type { SourceConfig, VideoDetail } from '@/lib/types';
 export const runtime = 'nodejs';
 
 /**
- * 构造小北真实播放地址（用户实测给出的正确格式，2026-10-31）：
- *   videojx.bfmzdx.cn/?url=<urlencode( tyjxbox.bfmzdx.cn/?url=v2.<加密载荷>&v=<ts> )>
- * 两层结构：内层 tyjxbox 是播放器页（v2 载荷 = encryptApiPayload({url: 平台页})），
- * 外层 videojx 是「小北云解析」，负责真正调起解析并出流——直接开 tyjxbox 会「播放失败」。
+ * 构造小北播放地址：**单层** tyjxbox 播放器页。
+ *
+ *   https://tyjxbox.bfmzdx.cn/?url=v2.<加密载荷>&v=<时间戳>
+ *
+ * 载荷由 encryptPlayPayload 生成（965d 模块算法，与 /encode 的 cd0e 完全不同，
+ * 用错模块会直接「播放失败」且零解析请求）。
+ *
+ * 曾经错误地包了一层 videojx，但前端 iframe 识别只认 tyjxbox 开头的地址，
+ * 包了 videojx 后识别失败，播放器把 HTML 页面当 m3u8 喂给 hls.js，
+ * 于是报「播放列表格式无法解析」。detail 的 iframe 用 tyjxbox 单层即可。
  */
 function buildTyjxboxPlayerUrl(officialPageUrl: string): string {
   const payload = encryptPlayPayload({ url: officialPageUrl });
-  const inner = `https://tyjxbox.bfmzdx.cn/?url=v2.${payload}&v=${Date.now()}`;
-  return `https://videojx.bfmzdx.cn/?url=${encodeURIComponent(inner)}`;
+  return 'https://tyjxbox.bfmzdx.cn/?url=v2.' + payload + '&v=' + Date.now();
 }
 
 /** 详情结果短缓存：换源测速/多人观看同一影片时避免重复打上游 */
