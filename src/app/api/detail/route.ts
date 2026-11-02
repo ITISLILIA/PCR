@@ -95,9 +95,23 @@ export async function GET(req: Request) {
       const flyCacheKey = `flymusics:${flySource}|${id}`;
       const flyCached = getCache<VideoDetail>(flyCacheKey);
       if (flyCached) return NextResponse.json(flyCached);
+      // —— 诊断轨迹 ——
+      // 小北源依赖中国大陆出口 + 上游限流，远程无法复现「某个源打不开」。
+      // 这里把每个关键节点如实记下来，随响应一起返回，前端写进诊断日志，
+      // 用户一键复制就能定位到底是哪一环断了。
+      const diag: string[] = [];
+      diag.push('requested=' + flySource + ' id=' + id);
       const flyDetail = await fetchFlyDetail(flySource, id);
       if (!flyDetail || flyDetail.episodes.length === 0) {
-        return NextResponse.json({ error: '未找到播放资源' }, { status: 404 });
+        diag.push('result=empty');
+        return NextResponse.json(
+          { error: '未找到播放资源', diagnostics: diag },
+          { status: 404 }
+        );
+      }
+      diag.push('episodes=' + flyDetail.episodes.length);
+      if (flyDetail.requestedPlatformMiss) {
+        diag.push('platformMiss=true(已回退其它平台)');
       }
       // 每集的多平台备选（main 源 5 平台），前端播放页可切换
       const alignedCandidates = flyDetail.alignedSources ?? [];
@@ -123,6 +137,8 @@ export async function GET(req: Request) {
             url: buildTyjxboxPlayerUrl(src2.url),
           }))
         );
+        diag.push('mode=tyjxbox-iframe');
+        (flyDetail as VideoDetail & { diagnostics?: string[] }).diagnostics = diag;
         setCache(flyCacheKey, flyDetail, DETAIL_CACHE_TTL);
         return NextResponse.json(flyDetail);
       }

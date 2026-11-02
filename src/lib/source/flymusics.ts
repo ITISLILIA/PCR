@@ -29,6 +29,8 @@ export interface FlyDetailResult extends VideoDetail {
   episodePlatforms: EpisodeWithPlatform[];
   /** 每集的多平台备选（按稳定序 qq>qiyi>youku>bilibili>mgtv）；具体平台源只含该平台 */
   alignedSources: { sources: { platform: string; url: string }[] }[];
+  /** 请求的平台在本片没有资源，已回退到其它平台（前端可据此提示一次） */
+  requestedPlatformMiss?: boolean;
 }
 
 /** 加密 MacCMS 上游端点（固定地址，非用户可控，服务端仍按 SSRF 流程过校验） */
@@ -144,10 +146,21 @@ export async function fetchFlyDetail(
   const episodePlatforms = isFlyPlatform(source)
     ? allPlatforms.filter((e) => (e.platform || '').toLowerCase() === source)
     : allPlatforms;
-  // 该平台在这部片里没有任何分集：视为「本平台无此资源」。
-  // 若返回空数组，前端会把它当成「有源但播放失败」，列表里留下一个永远打不开的条目。
-  if (isFlyPlatform(source) && episodePlatforms.length === 0) return null;
-  const episodes = episodePlatforms.map((e) => e.url);
+  /**
+   * 该平台在这部片里没有分集时的处理。
+   *
+   * 背景：上游 search_batch 的结果里不含 vod_play_from，所以搜索阶段无法知道
+   * 「这部片在哪个平台有资源」——5 个平台源的搜索结果必然是同一批片子。
+   * 用户于是会遇到「列表显示已完结，点进去却是未找到播放资源」。
+   *
+   * 直接返回 null 会把这个矛盾原样丢给用户。更好的做法是**回退到聚合视图**：
+   * 用其它平台的分集顶上先把片子放出来（播放页本来就有平台切换条），
+   * 同时在结果里标记 requestedPlatformMiss，前端可据此提示「该平台暂无此片」。
+   */
+  const requestedPlatformMiss = isFlyPlatform(source) && episodePlatforms.length === 0;
+  const effectivePlatforms = requestedPlatformMiss ? allPlatforms : episodePlatforms;
+  if (effectivePlatforms.length === 0) return null;
+  const episodes = effectivePlatforms.map((e) => e.url);
   // 每集多平台备选（切平台 UI 用）；source 为具体平台时只保留该平台
   const allAligned = extractAlignedEpisodesWithSources(
     str(vod.vod_play_from),
@@ -160,8 +173,9 @@ export async function fetchFlyDetail(
     : allAligned;
   return {
     episodes,
-    episodePlatforms,
+    episodePlatforms: effectivePlatforms,
     alignedSources,
+    requestedPlatformMiss,
     videoInfo: {
       title: str(vod.vod_name),
       cover: str(vod.vod_pic),

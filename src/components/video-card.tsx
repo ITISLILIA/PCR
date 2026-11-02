@@ -152,6 +152,7 @@ export function AggregatedCard({
         className="flex h-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
         role="button"
         tabIndex={0}
+        data-tv-focusable
         aria-expanded={multi ? expanded : undefined}
         onClick={activate}
         onKeyDown={(e) => {

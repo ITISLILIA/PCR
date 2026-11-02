@@ -340,7 +340,8 @@ export const useAppStore = create<AppState>()(
       adFilter: true,
       enhanceMode: 'off',
       doubanEnabled: true,
-      recommendSource: 'hot-list',
+      // 默认用豆瓣：数据最全、更新最稳，和音乐模块默认走网易云一致（优先主流官方源）
+      recommendSource: 'douban',
       recommendSourceTouched: false,
       autoplayNext: true,
       skipMarks: {},

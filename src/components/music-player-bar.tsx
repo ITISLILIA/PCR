@@ -31,7 +31,7 @@ import {
   MAX_REFRESH_RETRY,
   SINGLE_LOOP_GAP_MS,
 } from '@/lib/music/player-core';
-import { isShell, shellMediaPause, shellMediaPlay, shellMediaSeek, shellMediaStop, shellKeepAwake } from '@/lib/shell-bridge';
+import { isShell, shellMediaPause, shellMediaPlay, shellMediaSeek, shellMediaStop, shellKeepAwake, onMediaState } from '@/lib/shell-bridge';
 import { SmartImage } from './smart-image';
 import { useToast } from './toast';
 import {
@@ -247,9 +247,21 @@ export function MusicPlayerBar() {
     if (audio) audio.playbackRate = rate;
   }, [rate, src]);
 
-  // 壳内：保持后台播放（原生 ExoPlayer 接管直链），并发 media-play/meta
+  /**
+   * 壳内：交给原生 ExoPlayer 出声，Web <audio> 静音但继续"跑"。
+   *
+   * 为什么这么改：此前原生服务和 <audio> 同时播放同一条直链——两个播放器抢音频焦点，
+   * 且 App 切后台时系统只保活原生的那个，于是：
+   *   · 后台声音还在，但 Web 端进度/歌词全停（UI 与实际不同步）
+   *   · 切回前台 <audio> 被重置，触发续链 → 跳回第一秒（用户实测）
+   * 现在 Web <audio> 只作为"时间轴驱动"（静音），声音全部由原生出，
+   * 原生通过 media-state 回传 position/duration 供 UI 使用。
+   */
   useEffect(() => {
     if (!isShell() || !src || !track) return;
+    const audio = audioRef.current;
+    // 静音：避免与原生 ExoPlayer 双声道叠加
+    if (audio) audio.muted = true;
     shellMediaPlay(src, {
       title: track.name,
       artist: track.artist.join(' / '),
@@ -261,6 +273,23 @@ export function MusicPlayerBar() {
     // 只在直链变化时下发一次，避免进度更新时反复调用原生层
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src]);
+
+  /**
+   * 壳内进度以原生播放器为准：<audio> 在后台会被系统挂起，它的 currentTime
+   * 不再可靠。订阅 media-state 把原生的 position/duration 写回 store。
+   */
+  useEffect(() => {
+    if (!isShell()) return;
+    return onMediaState((st) => {
+      const patch: { currentTime?: number; duration?: number; playing?: boolean; buffering?: boolean } = {};
+      if (typeof st.position === 'number' && st.position >= 0) patch.currentTime = st.position / 1000;
+      if (typeof st.duration === 'number' && st.duration > 0) patch.duration = st.duration / 1000;
+      if (st.status === 'playing') { patch.playing = true; patch.buffering = false; }
+      else if (st.status === 'paused') patch.playing = false;
+      else if (st.status === 'buffering') patch.buffering = true;
+      if (Object.keys(patch).length > 0) useMusicPlayer.setState(patch);
+    });
+  }, []);
 
   /**
    * 「最近播放」镜像：写 localStorage 供遥控页（/devices）推送当前媒体时读取。
@@ -459,9 +488,11 @@ export function MusicPlayerBar() {
   const seek = (pos: number) => {
     const audio = audioRef.current;
     if (!audio) return;
-    audio.currentTime = Math.max(0, Math.min(pos, duration || audio.duration || 0));
+    const target = Math.max(0, Math.min(pos, duration || audio.duration || 0));
+    audio.currentTime = target;
     useMusicPlayer.setState({ currentTime: audio.currentTime });
-    if (isShell()) shellMediaSeek(audio.currentTime);
+    // 壳内出声的是原生播放器：seek 必须同时下发给它，否则只是"网页时间轴"跳了
+    if (isShell()) shellMediaSeek(target);
   };
 
   const cover = state.cover || trackCoverUrl(track);
@@ -534,10 +565,22 @@ export function MusicPlayerBar() {
         onEnded={handleEnded}
         onError={(e) => {
           const audio = e.currentTarget;
-          const info = { code: audio.error?.code ?? 0, currentTime: audio.currentTime, duration: audio.duration };
+          const st = useMusicPlayer.getState();
+          /**
+           * 续播位置不能取 audio.currentTime：
+           * Android WebView 切后台再回来时，音频元素会被系统重置，此时
+           * audio.currentTime 已经是 0。拿它去续链就会「跳回第一秒」（用户实测）。
+           * 正确做法是用 store 里最后一次记录的播放头，并在它为 0/不可信时
+           * 退回 pendingSeek。只有两者都拿不到才从 0 开始。
+           */
+          const remembered = Math.max(st.currentTime || 0, st.pendingSeek ?? 0);
+          const live = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+          // 元素被重置（live 明显小于已记录进度）时，以记录的为准
+          const resumeFrom = live > 1 ? live : remembered;
+          const info = { code: audio.error?.code ?? 0, currentTime: resumeFrom, duration: audio.duration };
           // 直链失效（签名过期 / 源站限流）：自动重新取链并续播到原位置
           if (shouldRefreshUrl(info) && refresh.attempts <= MAX_REFRESH_RETRY) {
-            void refreshUrlAndResume(info.currentTime);
+            void refreshUrlAndResume(resumeFrom);
           } else if (useMusicPlayer.getState().src) {
             useMusicPlayer.setState({ playing: false, wanting: false, buffering: false, error: '音频加载失败，请重试或换一首' });
           }

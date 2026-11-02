@@ -143,6 +143,7 @@ function HeaderLink({ href, active, children }: { href: string; active: boolean;
   return (
     <Link
       href={href}
+      data-tv-focusable
       className={cn(
         'px-2.5 py-1.5 rounded-md text-sm transition-colors',
         active ? 'text-content bg-hover' : 'text-muted hover:text-content'
@@ -167,6 +168,7 @@ function IconButton({
 }) {
   return (
     <button
+      data-tv-focusable
       className={cn('p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors', className)}
       title={label}
       aria-label={label}

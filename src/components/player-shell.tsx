@@ -1048,20 +1048,36 @@ export function PlayerShell({
       );
     }
 
+    /**
+     * 长按加速。误触是这块最大的坑：用户手搭在屏幕上、滑动、或想点控制栏，
+     * 都会凑够 500ms 直接跳 3 倍速，观感就是"莫名其妙开始快放"。
+     * 因此加大三重门槛：
+     *   1) 按住时长 700ms（原来 500ms）
+     *   2) 期间手指移动不超过 8px（原来只要不 trigger touchmove 就算按住，
+     *      轻微抖动根本拦不住）
+     *   3) 必须单指（多指是缩放/误按）
+     */
+    let touchStartX = 0;
+    let touchStartY = 0;
     const onTouchStart = (e: TouchEvent) => {
       if (art.video?.paused) return;
       // 已有触控在处理时忽略新手指：否则第二指会把 originalRate 捕获成 3.0，
       // 松手后倍速永久卡在 3x；旧定时器句柄也会被覆盖成无法清除的幽灵触发
       if (isLongPress || longPressTimer) return;
+      // 多指一律不进入长按（缩放、误按第二根手指）
+      if (e.touches.length > 1) return;
       // 控制栏 / 设置面板上的长按不触发倍速（按住进度条拖动、长按倍速菜单项会误触）
       if ((e.target as HTMLElement).closest?.('.art-controls, .art-settings')) return;
+      const t0 = e.touches[0];
+      touchStartX = t0?.clientX ?? 0;
+      touchStartY = t0?.clientY ?? 0;
       originalRate = art.video.playbackRate;
       longPressTimer = setTimeout(() => {
         if (art.video?.paused) return;
         art.video.playbackRate = 3.0;
         isLongPress = true;
         showHint('3 倍速');
-      }, 500);
+      }, 700);
     };
     const onTouchEnd = () => {
       if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
@@ -1072,6 +1088,18 @@ export function PlayerShell({
       }
     };
     const onTouchMove = (e: TouchEvent) => {
+      // 手指一移动就取消长按：这样"想滑一下""想点别处"不会被判成长按加速
+      if (!isLongPress && longPressTimer) {
+        const t = e.touches[0];
+        if (t) {
+          const dx = Math.abs(t.clientX - touchStartX);
+          const dy = Math.abs(t.clientY - touchStartY);
+          if (dx > 8 || dy > 8) {
+            clearTimeout(longPressTimer);
+            longPressTimer = null;
+          }
+        }
+      }
       if (isLongPress) e.preventDefault();
     };
     // ArtPlayer 的 contextmenu 组件只在桌面端初始化（移动端构造函数里跳过 init），
@@ -1206,6 +1234,10 @@ export function PlayerShell({
         /* 平台页 iframe 播放：小北 main 源的官方平台集（见上方注释）。
            allow/crossorigin 缺省——对方页面自带解析逻辑，不注入任何脚本。 */
         <iframe
+          /* key 必须绑 url：换集/换平台时 src 变化，但 React 会复用同一个 iframe
+             节点——浏览器对同一 iframe 仅改 src 不一定重新导航，表现就是
+             「连播到下一集没反应」或仍停在上集。加 key 强制重建。 */
+          key={iframeSrc}
           src={iframeSrc}
           className="absolute inset-0 w-full h-full border-0 bg-black"
           allow="autoplay; fullscreen; encrypted-media; picture-in-picture"

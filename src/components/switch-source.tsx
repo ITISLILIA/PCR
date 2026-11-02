@@ -363,6 +363,7 @@ export function SwitchSourceModal({
                         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
                         active ? 'border-accent bg-accent/10 text-accent' : 'border-line bg-chip text-muted hover:bg-hover'
                       )}
+                      data-tv-focusable
                       onClick={() => setSelectedKey(key)}
                     >
                       <span className="max-w-[8rem] truncate font-medium">{c.source.name}</span>
@@ -460,7 +461,8 @@ export function SwitchSourceModal({
                         <span className="text-xs text-accent">当前正在播放</span>
                       ) : (
                         <>
-                          <button type="button" className="btn-primary btn-sm" disabled={!c.episodes} onClick={() => switchTo(c)}>
+                          <button type="button" data-tv-focusable
+                          className="btn-primary btn-sm" disabled={!c.episodes} onClick={() => switchTo(c)}>
                             切换到此源
                           </button>
                           {/* 测速失败但拿得到集数：允许点。详情接口偶发超时很常见，别把能播的源挡在外面 */}
@@ -472,6 +474,7 @@ export function SwitchSourceModal({
                           type="button"
                           className="btn-ghost btn-sm"
                           disabled={retestingKey === key}
+                          data-tv-focusable
                           onClick={() => void retest(c)}
                         >
                           {retestingKey === key ? '重测中...' : '重新测速'}

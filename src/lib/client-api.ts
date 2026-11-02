@@ -1,5 +1,6 @@
 'use client';
 
+import { diagError, diagInfo } from './diag-log';
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult } from './types';
 import type { CctvLiveResponse } from './live/cctv-official';
 
@@ -97,11 +98,17 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   throwForAuthStatus(res);
   if (!res.ok) {
     let msg = `请求失败 (${res.status})`;
+    let diagnostics: string[] | undefined;
     try {
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as { error?: string; diagnostics?: string[] };
       if (data?.error) msg = data.error;
+      // 服务端在 4xx 里也会带诊断轨迹（detail 用它说明「哪一环断了」），
+      // 保留下来挂到错误对象上供诊断日志记录。
+      if (Array.isArray(data?.diagnostics)) diagnostics = data.diagnostics;
     } catch { /* 忽略解析失败 */ }
-    throw new ApiError(msg, res.status);
+    const err = new ApiError(msg, res.status);
+    if (diagnostics) (err as ApiError & { diagnostics?: string[] }).diagnostics = diagnostics;
+    throw err;
   }
   return (await res.json()) as T;
 }
@@ -142,9 +149,33 @@ export const api = {
     return searchStream(wd, sources, filterAdult, onSource, signal);
   },
 
-  detail: (id: string, source: SourceConfig, signal?: AbortSignal) => {
+  detail: async (id: string, source: SourceConfig, signal?: AbortSignal) => {
     const sp = new URLSearchParams({ id, source: JSON.stringify(source) });
-    return request<VideoDetail>(`/api/detail?${sp.toString()}`, { signal });
+    const isFly = String(source.url || '').startsWith('flymusics:');
+    try {
+      const data = await request<VideoDetail & { diagnostics?: string[] }>(
+        `/api/detail?${sp.toString()}`,
+        { signal }
+      );
+      // 小北源：把服务端返回的诊断轨迹写进本地日志（用户可在设置里一键复制）
+      if (isFly) {
+        diagInfo('detail', 'ok ' + (source.url || ''), {
+          episodes: data.episodes?.length ?? 0,
+          trace: (data.diagnostics || []).join(' | '),
+        });
+      }
+      return data;
+    } catch (err) {
+      if (isFly) {
+        const trace = (err as ApiError & { diagnostics?: string[] }).diagnostics;
+        diagError('detail', 'fail ' + (source.url || ''), {
+          id,
+          error: err instanceof Error ? err.message : 'unknown',
+          trace: trace ? trace.join(' | ') : 'none',
+        });
+      }
+      throw err;
+    }
   },
 
   /**

@@ -367,6 +367,7 @@ export type TvPlaybackAction =
   | { kind: 'seek'; step: number }
   | { kind: 'toggle' }
   | { kind: 'volume'; delta: number }
+  | { kind: 'seekPercent'; percent: number }
   | { kind: 'exit' };
 
 /** 播放页按键 → 动作的纯映射（便于单测，DOM 事件处理只负责查表） */
@@ -394,8 +395,19 @@ export function mapPlaybackKey(
     case 'GoBack':
     case 'BrowserBack':
       return { kind: 'exit' };
-    default:
+    // 媒体键（部分遥控器有独立的播放/暂停键）
+    case 'MediaPlayPause':
+    case 'MediaPlay':
+    case 'MediaPause':
+      return { kind: 'toggle' };
+    default: {
+      // 数字键：输入 0-9 跳到片长的十分位（1=10%、5=50%、9=90%）+ 0=开头。
+      // 电视遥控器没有进度条可拖动，这是最自然的"跳转"方式；
+      // 配合 OSD 提示（「跳到 50%」）用户能确认落点。
+      const digit = /^(?:Digit|Numpad)([0-9])$/.exec(key);
+      if (digit) return { kind: 'seekPercent', percent: Number(digit[1]) / 10 };
       return null;
+    }
   }
 }
 
@@ -646,6 +658,19 @@ export function controlVideoByKey(
       video.volume = next;
       video.muted = next === 0;
       return { handled: true, hint: `音量 ${Math.round(next * 100)}%` };
+    }
+    case 'seekPercent': {
+      // 数字键跳转：按片长百分比定位（电视上没有进度条可拖，这是最直观的跳法）
+      const duration = Number.isFinite(video.duration) ? video.duration : 0;
+      if (duration <= 0) return { handled: true, hint: '视频还未就绪' };
+      const target = Math.min(duration - 1, Math.max(0, duration * action.percent));
+      try {
+        video.currentTime = target;
+      } catch {
+        return { handled: true, hint: '当前视频暂不支持拖动' };
+      }
+      const pct = Math.round(action.percent * 100);
+      return { handled: true, hint: pct === 0 ? '回到开头' : `跳到 ${pct}% · ${formatSeekHint(target)}` };
     }
     case 'exit': {
       // 播放器全屏 → 先退出全屏（交给页面/浏览器处理），浏览器全屏 API 失败时静默

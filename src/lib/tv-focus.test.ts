@@ -220,3 +220,26 @@ describe('TV 内置自检 selfTest', () => {
     expect(results.length).toBeGreaterThan(8);
   });
 });
+
+describe('TV 遥控 · 数字键与媒体键', () => {
+  it('数字键映射为百分比跳转（电视上没有进度条可拖）', () => {
+    expect(mapPlaybackKey('Digit0')).toEqual({ kind: 'seekPercent', percent: 0 });
+    expect(mapPlaybackKey('Digit5')).toEqual({ kind: 'seekPercent', percent: 0.5 });
+    expect(mapPlaybackKey('Digit9')).toEqual({ kind: 'seekPercent', percent: 0.9 });
+  });
+
+  it('小键盘数字同样生效', () => {
+    expect(mapPlaybackKey('Numpad3')).toEqual({ kind: 'seekPercent', percent: 0.3 });
+  });
+
+  it('媒体键等同于播放/暂停', () => {
+    expect(mapPlaybackKey('MediaPlayPause')).toEqual({ kind: 'toggle' });
+    expect(mapPlaybackKey('MediaPlay')).toEqual({ kind: 'toggle' });
+    expect(mapPlaybackKey('MediaPause')).toEqual({ kind: 'toggle' });
+  });
+
+  it('认不出的按键返回 null，不会吞掉其它按键', () => {
+    expect(mapPlaybackKey('KeyA')).toBeNull();
+    expect(mapPlaybackKey('F5')).toBeNull();
+  });
+});

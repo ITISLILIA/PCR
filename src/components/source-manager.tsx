@@ -3,6 +3,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Drawer } from './drawer';
 import { ConfirmDialog } from './confirm-dialog';
+import {
+  type DiagEntry,
+  clearDiagEntries,
+  formatDiagReport,
+  subscribeDiag,
+} from '@/lib/diag-log';
 import { Dropdown, type DropdownOption } from './dropdown';
 import { Icon, type IconName } from './icon';
 import { LiveSourceManager } from './live-source-manager';
@@ -1225,6 +1231,15 @@ function ConfigIoPanel() {
         </label>
       </div>
 
+      {/* 诊断日志：源打不开时让用户一键复制发回，替代"靠猜" */}
+      <div className="mt-5">
+        <SectionTitle
+          title="诊断日志"
+          hint="某个源打不开、或连播异常时，复制这段日志发给开发者即可定位"
+        />
+        <DiagLogPanel />
+      </div>
+
       {/* 重操作：导入会覆盖全部配置，先确认并展示将导入的内容概要 */}
       <ConfirmDialog
         open={pending !== null}
@@ -1356,6 +1371,91 @@ function SourceForm({
           {initial ? '更新' : '添加'}
         </button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * 诊断日志面板：展示运行时记录的关键决策点，支持一键复制/清空。
+ *
+ * 存在的意义：小北源这类依赖中国大陆出口、且上游有限流的源，远程无法复现
+ * 「列表有片子但点进去打不开」。把搜索命中数、平台过滤结果、上游状态码
+ * 如实记下来，用户复制一段文本就能定位，不必教他开开发者工具。
+ */
+function DiagLogPanel() {
+  const { toast } = useToast();
+  const [entries, setEntries] = useState<DiagEntry[]>([]);
+  const [open, setOpen] = useState(false);
+  useEffect(() => subscribeDiag(setEntries), []);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(formatDiagReport());
+      toast('诊断日志已复制', 'success');
+    } catch {
+      // 剪贴板被拒（非安全上下文）：退回手动选中
+      toast('复制失败，可长按下方文本手动选择', 'error');
+    }
+  };
+
+  const recent = entries.slice(-40).reverse();
+  const errCount = entries.filter((e) => e.level === 'error').length;
+  const warnCount = entries.filter((e) => e.level === 'warn').length;
+
+  return (
+    <div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <button className="btn-ghost text-xs" onClick={() => void copy()}>
+          复制日志
+        </button>
+        <button className="btn-ghost text-xs" onClick={() => setOpen((v) => !v)}>
+          {open ? '收起' : '查看'}
+        </button>
+        <button
+          className="btn-ghost text-xs"
+          onClick={() => {
+            clearDiagEntries();
+            toast('诊断日志已清空', 'success');
+          }}
+        >
+          清空
+        </button>
+        <span className="text-[11px] text-faint ml-auto">
+          共 {entries.length} 条
+          {errCount > 0 && <span className="text-danger"> · {errCount} 错误</span>}
+          {warnCount > 0 && <span className="text-warning"> · {warnCount} 警告</span>}
+        </span>
+      </div>
+      {open && (
+        <div className="mt-2 max-h-64 overflow-y-auto scrollbar-thin rounded-md bg-chip border border-line p-2">
+          {recent.length === 0 ? (
+            <p className="text-[11px] text-faint py-3 text-center">暂无日志</p>
+          ) : (
+            <ul className="space-y-0.5">
+              {recent.map((e, i) => (
+                <li
+                  key={e.t + '-' + i}
+                  className={cn(
+                    'text-[10.5px] font-mono leading-relaxed break-all',
+                    e.level === 'error' ? 'text-danger' : e.level === 'warn' ? 'text-warning' : 'text-faint'
+                  )}
+                >
+                  <span className="opacity-60">{new Date(e.t).toISOString().slice(11, 19)}</span>{' '}
+                  <span className="opacity-80">[{e.scope}]</span> {e.msg}
+                  {e.data && (
+                    <span className="opacity-60">
+                      {' '}
+                      {Object.entries(e.data)
+                        .map(([k, v]) => k + '=' + String(v))
+                        .join(' ')}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 }
