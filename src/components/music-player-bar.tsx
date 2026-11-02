@@ -32,6 +32,7 @@ import {
   SINGLE_LOOP_GAP_MS,
 } from '@/lib/music/player-core';
 import { isShell, shellMediaPause, shellMediaPlay, shellMediaSeek, shellMediaStop, shellKeepAwake, onMediaState } from '@/lib/shell-bridge';
+import { diag } from '@/lib/diag-log';
 import { SmartImage } from './smart-image';
 import { useToast } from './toast';
 import {
@@ -96,6 +97,8 @@ function useSeekingValue(current: number, duration: number, onCommit?: (v: numbe
 
 export function MusicPlayerBar() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  /** 重连锁时要续播到的位置（store 会被原生状态回写，不能当作续播依据） */
+  const resumeAtRef = useRef<number | null>(null);
   const state = useMusicPlayer();
 
   /**
@@ -130,6 +133,8 @@ export function MusicPlayerBar() {
    * 仅在播放中启用轮询，暂停即停，避免空转耗电。
    */
   useEffect(() => {
+    // 壳内播放头以原生 media-state 为准，轮询原生值会互相打架
+    if (isShell()) return;
     const id = window.setInterval(() => {
       const audio = audioRef.current;
       if (!audio || audio.paused) return;
@@ -196,6 +201,10 @@ export function MusicPlayerBar() {
           useMusicPlayer.setState({ buffering: false, playing: false, wanting: false, error: data.error || '该曲目暂无可用播放地址' });
           return;
         }
+        diag('info', 'music', '取链成功', {
+          src: data.resolvedSource ?? target.source,
+          ext: (data.url.split('?')[0].match(/\.[a-z0-9]+$/i)?.[0] ?? '').toLowerCase(),
+        });
         useMusicPlayer.setState({
           src: data.url,
           expiresAt: data.expiresAt ?? null,
@@ -238,8 +247,10 @@ export function MusicPlayerBar() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    audio.volume = muted ? 0 : volume;
-    audio.muted = muted;
+    // 壳内出声的是原生播放器：Web 端音量恒为 0，否则 muted 失效时会双声道
+    const shell = isShell();
+    audio.volume = shell || muted ? 0 : volume;
+    audio.muted = muted || shell;
   }, [volume, muted]);
 
   useEffect(() => {
@@ -260,8 +271,13 @@ export function MusicPlayerBar() {
   useEffect(() => {
     if (!isShell() || !src || !track) return;
     const audio = audioRef.current;
-    // 静音：避免与原生 ExoPlayer 双声道叠加
-    if (audio) audio.muted = true;
+    // 静音：避免与原生 ExoPlayer 双声道叠加。
+    // 同时彻底降为 0 音量：部分机型 muted 属性被 ExoPlayer 抢焦点后会失效，
+    // 出现"两个声音叠在一起"。
+    if (audio) {
+      audio.muted = true;
+      audio.volume = 0;
+    }
     shellMediaPlay(src, {
       title: track.name,
       artist: track.artist.join(' / '),
@@ -285,9 +301,21 @@ export function MusicPlayerBar() {
       if (typeof st.position === 'number' && st.position >= 0) patch.currentTime = st.position / 1000;
       if (typeof st.duration === 'number' && st.duration > 0) patch.duration = st.duration / 1000;
       if (st.status === 'playing') { patch.playing = true; patch.buffering = false; }
-      else if (st.status === 'paused') patch.playing = false;
+      else if (st.status === 'paused') {
+        /**
+         * 原生 pause 有两种来源：用户按暂停、以及 ExoPlayer 音频输出交接时的瞬时停顿。
+         * 后者会让进度条无故停住。只在原生明确报告非播放中且已有进度回传时才认。
+         */
+        patch.playing = false;
+      }
       else if (st.status === 'buffering') patch.buffering = true;
       if (Object.keys(patch).length > 0) useMusicPlayer.setState(patch);
+      // 音乐播放曾有「切后台停止 / 进度跳 0」类问题且无日志可查，这里记录原生状态心跳
+      diag('info', 'music', 'media-state', {
+        status: st.status,
+        pos: typeof st.position === 'number' ? Math.round(st.position * 10) / 10 : undefined,
+        dur: typeof st.duration === 'number' ? Math.round(st.duration) : undefined,
+      });
     });
   }, []);
 
@@ -406,6 +434,8 @@ export function MusicPlayerBar() {
         }
         const audio = audioRef.current;
         const seekTo = resumePosition(resumeAt, useMusicPlayer.getState().duration, audio?.duration ?? 0);
+        // 续播位置必须落到 ref：onCanPlay 时 store 可能已被其它事件改写
+        resumeAtRef.current = seekTo;
         useMusicPlayer.setState({
           src: data.url,
           expiresAt: data.expiresAt ?? null,
@@ -464,6 +494,25 @@ export function MusicPlayerBar() {
     // 没有封面 id 或不支持直出：留空（UI 用占位图）
     useMusicPlayer.setState({ cover: null });
   }, [track]);
+
+  /**
+   * 切前后台留痕：本次「切后台停止 / 切回进度跳 0」的问题都发生在这个边界上，
+   * 没有记录就只能靠猜。只记状态与时间点，不记曲名与账号。
+   */
+  useEffect(() => {
+    const onVisible = (visible: boolean) => {
+      const st = useMusicPlayer.getState();
+      diag('info', 'music', visible ? '回到前台' : '切到后台', {
+        playing: st.playing,
+        wanting: st.wanting,
+        buffering: st.buffering,
+        at: Math.round(st.currentTime || 0),
+      });
+    };
+    const handler = () => onVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', handler);
+    return () => document.removeEventListener('visibilitychange', handler);
+  }, []);
 
   // 壳内告知暂停/播放状态 + 屏幕常亮（TV 播放必需）
   useEffect(() => {
@@ -525,13 +574,35 @@ export function MusicPlayerBar() {
         src={src || undefined}
         preload="auto"
         onPlay={() => useMusicPlayer.setState({ playing: true, buffering: false, wanting: true })}
-        onPause={() => useMusicPlayer.setState({ playing: false })}
+        /**
+         * 壳内音频元素的 play/pause 不是"事实"，只是"回声"：
+         * ExoPlayer 从暂停恢复时会短暂 detach/re-attach 音频输出，WebView 的
+         * MediaElement 随即收到一次 pause，把 store 的 playing 打成 false。
+         * 结果：页面以为已暂停 → 关掉屏幕常亮、下发 media-pause 把原生也停了，
+         * 表现为「切到后台/切回来之后就不播了」（用户实测）。
+         * 壳内播放状态唯一可信来源是原生回传的 media-state，这里直接忽略。
+         */
+        onPause={() => { if (!isShell()) useMusicPlayer.setState({ playing: false }); }}
         onWaiting={() => useMusicPlayer.setState({ buffering: true })}
         onPlaying={() => useMusicPlayer.setState({ buffering: false, playing: true })}
+        onLoadStart={() => {
+          // 新直链（换曲 / 重连锁）开始加载：播放头先归零，避免拿上一首的进度去续播
+          if (isShell()) return;
+          resumeAtRef.current = null;
+        }}
         onCanPlay={(e) => {
                   const st = useMusicPlayer.getState();
-                  const resumeAt = st.pendingSeek;
                   useMusicPlayer.setState({ buffering: false });
+                  if (isShell()) {
+                    /**
+                     * 壳内不做任何 seek：出声的是原生 ExoPlayer，它有自己的播放头。
+                     * 拿挂起的 Web 进度去设 el.currentTime 只会让两边越跑越偏。
+                     */
+                    return;
+                  }
+                  // 续播位置以 ref 为准（store 可能已被原生/其它事件改写）
+                  const resumeAt = resumeAtRef.current ?? st.pendingSeek;
+                  resumeAtRef.current = null;
                   if (resumeAt != null) {
                     useMusicPlayer.setState({ pendingSeek: null });
                     const el = e.currentTarget;
@@ -546,6 +617,13 @@ export function MusicPlayerBar() {
                 }}
         onTimeUpdate={(e) => {
           const audio = e.currentTarget;
+          /**
+           * 壳内音频元素只负责"喂曲"给原生，它的时间轴与真实出声不同步
+           * （后台被挂起、恢复后被重置为 0）。这里若把它的 currentTime 写进 store，
+           * 就会出现「切回前台进度条先跳 0 再跳回来」（用户实测）。
+           * 壳内的播放头一律以 media-state 为准。
+           */
+          if (isShell()) return;
           const pos = audio.currentTime;
           useMusicPlayer.setState({
             currentTime: pos,
@@ -578,6 +656,12 @@ export function MusicPlayerBar() {
           // 元素被重置（live 明显小于已记录进度）时，以记录的为准
           const resumeFrom = live > 1 ? live : remembered;
           const info = { code: audio.error?.code ?? 0, currentTime: resumeFrom, duration: audio.duration };
+          diag('warn', 'music', '音频元素报错', {
+            code: info.code,
+            live: Math.round(live),
+            remembered: Math.round(remembered),
+            attempts: refresh.attempts,
+          });
           // 直链失效（签名过期 / 源站限流）：自动重新取链并续播到原位置
           if (shouldRefreshUrl(info) && refresh.attempts <= MAX_REFRESH_RETRY) {
             void refreshUrlAndResume(resumeFrom);

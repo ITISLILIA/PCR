@@ -1235,7 +1235,7 @@ function ConfigIoPanel() {
       <div className="mt-5">
         <SectionTitle
           title="诊断日志"
-          hint="某个源打不开、或连播异常时，复制这段日志发给开发者即可定位"
+          hint="影视源打不开、音乐播放异常、直播看不了时，复制这段日志发给开发者即可定位（不含片名与账号）"
         />
         <DiagLogPanel />
       </div>
