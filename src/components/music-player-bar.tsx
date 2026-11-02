@@ -98,6 +98,24 @@ function useSeekingValue(current: number, duration: number, onCommit?: (v: numbe
   };
 }
 
+/**
+ * 判断两条直链是否指向同一个音频资源（忽略查询串与协议差异）。
+ *
+ * 音乐直链是带签名的 CDN 地址，同一首歌重取一次参数就全变了，
+ * 但 pathname 不变。原生侧一旦把"参数变了"当成换歌，就会 setMediaItem+prepare，
+ * 把播放头清零（用户日志里 18 秒突然回到 0.5 秒就是它）。
+ */
+function sameMediaUri(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    const ua = new URL(a, 'https://x.invalid');
+    const ub = new URL(b, 'https://x.invalid');
+    return ua.hostname === ub.hostname && ua.pathname === ub.pathname;
+  } catch {
+    return false;
+  }
+}
+
 export function MusicPlayerBar() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   /** 重连锁时要续播到的位置（store 会被原生状态回写，不能当作续播依据） */
@@ -108,6 +126,10 @@ export function MusicPlayerBar() {
   const queueSeqRef = useRef(0);
   /** 这次下发给原生的队列「从第几首开始」（原生回传的 queueIndex 是段内下标） */
   const nativeSegBaseRef = useRef(0);
+  /** 原生当前托管的是哪条直链：src 重取后字符串会变，同一直链不该再触发重建 */
+  const nativeSrcRef = useRef<string | null>(null);
+  /** 原生是否已经在托管队列（托管后单曲下发一律跳过） */
+  const nativeQueueLiveRef = useRef(false);
   const state = useMusicPlayer();
   /**
    * 只有「壳自带的原生播放器」才接管出声与进度。
@@ -128,9 +150,11 @@ export function MusicPlayerBar() {
       seek: (sec) => {
         const audio = audioRef.current;
         if (!audio) return;
-        audio.currentTime = Math.max(0, Math.min(sec, audio.duration || sec));
-        useMusicPlayer.setState({ currentTime: audio.currentTime });
-        if (nativeMedia) shellMediaSeek(audio.currentTime, useMusicPlayer.getState().src ?? undefined);
+        const target = Math.max(0, Math.min(sec, audio.duration || sec));
+        audio.currentTime = target;
+        useMusicPlayer.setState({ currentTime: target });
+        // 壳内交给原生：以原生实际加载的那条直链为准（src 可能已被签名刷新过）
+        if (nativeMedia) shellMediaSeek(target, nativeSrcRef.current ?? undefined);
       },
       retry: () => {
         useMusicPlayer.setState({ refresh: resetRefresh() });
@@ -291,6 +315,8 @@ export function MusicPlayerBar() {
         items.push({ uri: uris[i], title: q.track.name, artist: q.track.artist.join(' / ') });
       }
       nativeSegBaseRef.current = st.index;
+      nativeQueueLiveRef.current = true;
+      nativeSrcRef.current = items[0]?.uri ?? nativeSrcRef.current;
       shellMediaQueue(items, 0);
       diag('info', 'music', '原生队列已下发', { count: items.length, index: st.index });
     })();
@@ -355,6 +381,17 @@ export function MusicPlayerBar() {
       audio.muted = true;
       audio.volume = 0;
     }
+    /**
+     * 同一首歌、原生已经在放同一条直链时不要再下发 media-play。
+     *
+     * 用户的日志里播放头会从 18.1 秒突然回到 0.5 秒：那是原生 setMediaItem+prepare
+     * 把播放位置清零。触发它的正是"重新取链后 src 变了"——直链带签名参数，
+     * 同一首歌重取一次字符串就不同，于是 play() 认为换歌了，整首重开。
+     * 这里用「同一首歌 + 原生已有队列」挡掉重复下发；真正换歌由下面的队列 effect 负责。
+     */
+    const curUri = nativeSrcRef.current;
+    if (curUri && sameMediaUri(curUri, src)) return;
+    nativeSrcRef.current = src;
     shellMediaPlay(src, {
       title: track.name,
       artist: track.artist.join(' / '),
@@ -409,7 +446,15 @@ export function MusicPlayerBar() {
         const st2 = useMusicPlayer.getState();
         const segBase = nativeSegBaseRef.current;
         const globalIndex = segBase + (typeof st.queueIndex === 'number' ? st.queueIndex : 0);
-        if (!first && globalIndex >= 0 && globalIndex < st2.queue.length && globalIndex !== st2.index) {
+        /**
+         * 只在「真的换到另一首」时才对齐 UI。
+         *
+         * 原生在单曲循环/单曲结束时也会发 trackSeq（我们据此知道"它不是被打回了"），
+         * 若同一首又走一遍这个分支，就会把 UI 的曲目重置成 currentTime:0，
+         * 于是歌词和进度条被按住不动——用户看到的「进度条焊死」有这一份。
+         */
+        const sameTrack = globalIndex === st2.index;
+        if (!first && !sameTrack && globalIndex >= 0 && globalIndex < st2.queue.length) {
           // 不动 src/wanting：原生已经在放新歌了，这里只对齐 UI 曲目
           const nextTrack = st2.queue[globalIndex].track;
           useMusicPlayer.setState({
@@ -424,6 +469,11 @@ export function MusicPlayerBar() {
           });
           diag('info', 'music', '原生自动切歌', { index: globalIndex });
         }
+      }
+      if (st.status === 'diag') {
+        // 原生侧的内部决策（seek 被忽略、队列被跳过等）：用户看不到，只能靠日志
+        diag('info', 'music', 'native-diag', { reason: st.reason ?? '' });
+        return;
       }
       if (st.status === 'error') {
         // 原生播放失败此前完全静默（诊断日志里一条都没有），这里必须打出来
@@ -487,7 +537,7 @@ export function MusicPlayerBar() {
         if (!audio) return;
         audio.currentTime = pos;
         useMusicPlayer.setState({ currentTime: pos });
-        if (nativeMedia) shellMediaSeek(pos, useMusicPlayer.getState().src ?? undefined);
+        if (nativeMedia) shellMediaSeek(pos, nativeSrcRef.current ?? undefined);
       }],
     ];
     for (const [action, handler] of handlers) {
@@ -675,8 +725,10 @@ export function MusicPlayerBar() {
     const target = Math.max(0, Math.min(pos, duration || audio.duration || 0));
     audio.currentTime = target;
     useMusicPlayer.setState({ currentTime: audio.currentTime });
-    // 壳内出声的是原生播放器：seek 必须同时下发给它，否则只是"网页时间轴"跳了
-    if (nativeMedia) shellMediaSeek(target, useMusicPlayer.getState().src ?? undefined);
+    // 壳内出声的是原生播放器：seek 必须同时下发给它，否则只是"网页时间轴"跳了。
+    // 带上原生真正加载的直链：store.src 可能已被重新取链刷新成新的签名值，
+    // 原生按 uri 匹配会判定"不是这首"而直接忽略这次 seek（表现为拖了没反应）。
+    if (nativeMedia) shellMediaSeek(target, nativeSrcRef.current ?? undefined);
   };
 
   const cover = state.cover || trackCoverUrl(track);
@@ -685,10 +737,11 @@ export function MusicPlayerBar() {
     const audio = audioRef.current;
     if (!audio) return;
     const d = duration || audio.duration || 0;
-    audio.currentTime = Math.max(0, Math.min(v, d));
-    useMusicPlayer.setState({ currentTime: audio.currentTime });
+    const target = Math.max(0, Math.min(v, d));
+    audio.currentTime = target;
+    useMusicPlayer.setState({ currentTime: target });
     // 壳内拖进度条：原生必须收到同一个位置，否则"网页跳了、声音没跳"（用户实测拖不动）
-    if (nativeMedia) shellMediaSeek(audio.currentTime, useMusicPlayer.getState().src ?? undefined);
+    if (nativeMedia) shellMediaSeek(target, nativeSrcRef.current ?? undefined);
   });
   const hasTrack = Boolean(track);
 

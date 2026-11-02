@@ -39,7 +39,7 @@ export interface ShellOutboundMessage {
 }
 
 export interface MediaStatePayload {
-  status: 'playing' | 'paused' | 'stopped' | 'buffering' | 'error';
+  status: 'playing' | 'paused' | 'stopped' | 'buffering' | 'error' | 'diag';
   position?: number;
   duration?: number;
   /** status==='error' 时原生给的失败原因（ExoPlayer 错误码 + 消息） */
