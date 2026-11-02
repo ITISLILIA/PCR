@@ -205,10 +205,13 @@ export function MusicPlayerBar() {
           src: data.resolvedSource ?? target.source,
           ext: (data.url.split('?')[0].match(/\.[a-z0-9]+$/i)?.[0] ?? '').toLowerCase(),
         });
+        // 封面只能由服务端现取（网易云 base64(picId) 公式已全面 404）
+        if (data.cover) diag('info', 'music', '封面已取', { cover: data.cover.slice(0, 60) });
         useMusicPlayer.setState({
           src: data.url,
           expiresAt: data.expiresAt ?? null,
           resolvedSource: data.resolvedSource ?? target.source,
+          cover: data.cover ?? useMusicPlayer.getState().cover,
           error: null,
         });
       } catch (err) {
@@ -310,6 +313,11 @@ export function MusicPlayerBar() {
       }
       else if (st.status === 'buffering') patch.buffering = true;
       if (Object.keys(patch).length > 0) useMusicPlayer.setState(patch);
+      if (st.status === 'error') {
+        // 原生播放失败此前完全静默（诊断日志里一条都没有），这里必须打出来
+        diag('error', 'music', 'native-error', { reason: st.reason ?? '未知' });
+        return;
+      }
       // 音乐播放曾有「切后台停止 / 进度跳 0」类问题且无日志可查，这里记录原生状态心跳
       diag('info', 'music', 'media-state', {
         status: st.status,
@@ -483,16 +491,16 @@ export function MusicPlayerBar() {
     useMusicPlayer.getState().next(true);
   }, []);
 
-  // —— 封面兜底：网易云直连规则算不出时（joox）走一次服务端封面接口 ——
+  /**
+   * 封面：本地公式已不可信（网易云 base64(picId) 实测 404），
+   * 真正的封面地址来自 /api/music/url 返回的 cover（服务端 song detail 的 album.picUrl）。
+   * 这里只在「能本地算出」时覆盖，否则保留取链写入的 cover，绝不主动清空——
+   * 之前无条件 setState({cover:null}) 会把刚取到的封面抹掉，表现为「音乐没有封面」。
+   */
   useEffect(() => {
     if (!track) return;
     const direct = trackCoverUrl(track);
-    if (direct) {
-      useMusicPlayer.setState({ cover: direct });
-      return;
-    }
-    // 没有封面 id 或不支持直出：留空（UI 用占位图）
-    useMusicPlayer.setState({ cover: null });
+    if (direct) useMusicPlayer.setState({ cover: direct });
   }, [track]);
 
   /**

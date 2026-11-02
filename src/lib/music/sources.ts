@@ -290,16 +290,62 @@ export function dedupeTracks(list: readonly MusicTrack[], limit = 50): MusicTrac
  */
 export type PicSpec = { url: string } | { picId: string; source: MusicSourceKey } | null;
 
-const PIC_HOST = 'https://p2.music.126.net';
+
 
 /**
- * 网易云封面直连地址：picId（pic_str）→ https://p2.music.126.net/<base64(id)>/<id>.jpg?param=300y300
- * 实测可用；但 126.net 对部分来源有 Referer 校验，前端仍会经 /api/proxy 代理兜底。
+ * 网易云封面：旧公式 https://p2.music.126.net/<base64(picId)>/<picId>.jpg **已失效**。
+ *
+ * 实测（2026-11-02）：picId=109951163038292176 的 base64 拼出的地址返回
+ * 404 image/jpg 185 字节；p1/p3 镜像、去掉 ?param、带不带 Referer 全部 404。
+ * 真实路径里那一段以 == 结尾的串（如 yD9vbpuILH-tqNRIaP640g==）并不是 picId 的
+ * base64，而是独立的图片 token，无法由 picId 推导。
+ *
+ * 唯一可靠来源是官方 song detail：songs[i].album.picUrl。
+ * 因此这里不再做本地拼装，一律返回 null，由 fetchNeteaseCover 现取并缓存。
  */
 export function neteasePicUrl(picId: string, size = 300): string | null {
-  if (!picId || !/^\d+$/.test(picId)) return null;
-  const encoded = Buffer.from(picId, 'utf8').toString('base64');
-  return PIC_HOST + '/' + encoded + '/' + picId + '.jpg?param=' + size + 'y' + size;
+  void picId;
+  void size;
+  return null;
+}
+
+/** album.picUrl 的缓存：封面在单次会话里反复用到，避免每次渲染都打一次上游 */
+const COVER_TTL_MS = 6 * 60 * 60 * 1000;
+const COVER_MAX = 800;
+const coverCache = new Map<string, { url: string | null; at: number }>();
+
+/** 网易云官方 song detail 取封面（带 Referer/UA，免登录可用） */
+export async function fetchNeteaseCover(songId: string, size = 300): Promise<string | null> {
+  if (!songId || !/^\d{1,20}$/.test(songId)) return null;
+  const key = songId + '@' + size;
+  const hit = coverCache.get(key);
+  if (hit && Date.now() - hit.at < COVER_TTL_MS) return hit.url;
+
+  let url: string | null = null;
+  try {
+    const api =
+      'https://music.163.com/api/song/detail/?ids=' +
+      encodeURIComponent('[' + songId + ']') +
+      '&appver=8.10.05';
+    const data = await upstreamJson<{ songs?: { album?: { picUrl?: string } }[] }>(
+      api,
+      { headers: neteaseHeaders() },
+      6000,
+    );
+    const raw = data?.songs?.[0]?.album?.picUrl;
+    if (typeof raw === 'string' && raw.startsWith('http')) {
+      // 官方给的是 300y300 左右的图，尺寸不同只改查询参数
+      url = size === 300 ? raw : raw.replace(/\?param=\d+y\d+$/, '?param=' + size + 'y' + size);
+    }
+  } catch {
+    url = null;
+  }
+
+  if (coverCache.size >= COVER_MAX) coverCache.clear();
+  coverCache.set(key, { url, at: Date.now() });
+  // 失败也缓存（短 TTL），避免同一张坏图被反复重试拖慢列表
+  if (url == null) coverCache.set(key, { url: null, at: Date.now() - COVER_TTL_MS + 60_000 });
+  return url;
 }
 
 // —— 适配器接口 ——
@@ -678,10 +724,8 @@ export const neteaseAdapter: MusicAdapter = {
   search: ({ keyword, page, limit }) => gdSearch('netease', keyword, limit, page),
   resolveUrl: ({ urlId, id }, br) => gdUrl('netease', urlId || id, br),
   lyric: ({ lyricId, id }) => gdLyric('netease', lyricId || id),
-  pic: (picId, size = 300) => {
-    const url = neteasePicUrl(picId, size);
-    return url ? { url } : { picId, source: 'netease' };
-  },
+  // 网易云封面必须现取 album.picUrl（本地拼装公式已失效），交给 resolveTrackCover 走 song detail
+  pic: (picId) => ({ picId, source: 'netease' }),
 };
 
 export const jooxAdapter: MusicAdapter = {
@@ -725,6 +769,7 @@ export async function resolveTrackCover(track: Pick<MusicTrack, 'picId' | 'sourc
   const spec = getAdapter(track.source).pic(track.picId, size);
   if (!spec) return null;
   if ('url' in spec) return spec.url;
+  if (spec.source === 'netease') return fetchNeteaseCover(spec.picId, size);
   return fetchPicViaGd(spec.picId, spec.source, size);
 }
 

@@ -393,6 +393,12 @@ export interface MusicUrlResponse extends MusicUrlResult {
   id: string;
   /** 实际提供直链的音源：可能因版权差异换到另一个音源（如网易云没货、Joox 有） */
   resolvedSource?: string;
+  /**
+   * 封面图 URL（服务端现取，前端无法自算）。
+   * 网易云旧公式 base64(picId) 已失效（实测 404），必须由 song detail 的
+   * album.picUrl 提供，这里随取链一并下发，省掉一次单独请求。
+   */
+  cover?: string;
   /** 曲目元信息（换源时是实际播放的那一条），壳取链后可直接交给原生播放器 */
   track?: MusicTrack;
 }

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveMusicUrl, trackFromQuery, describeMusicError } from '@/lib/music/server';
+import { resolveTrackCover } from '@/lib/music/sources';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -38,8 +39,25 @@ export async function GET(req: NextRequest) {
         { headers: { 'Cache-Control': 'no-store' } }
       );
     }
+    /**
+     * 封面随取链下发：网易云旧公式 base64(picId) 已失效（实测 404），
+     * 前端没有任何可靠途径自行拼出封面地址，只能由服务端 song detail 现取。
+     * 拿不到不影响播放，故失败静默。
+     */
+    /**
+     * 没有 picId 时直接用歌曲 id 走 song detail：封面与播放共用同一个 id，
+     * 前端点歌时往往没带上 picId，不能因此丢掉封面。
+     */
+    const src = result.track ?? track;
+    const cover = await resolveTrackCover(
+      src.picId ? src : { ...src, picId: src.id },
+      300,
+    ).catch(() => null);
     // 直链本身带时效签名：允许浏览器/壳短时缓存，避免拖动进度条反复取链
-    return NextResponse.json(result, { headers: { 'Cache-Control': 'private, max-age=60' } });
+    return NextResponse.json(
+      cover ? { ...result, cover } : result,
+      { headers: { 'Cache-Control': 'private, max-age=60' } }
+    );
   } catch (err) {
     return NextResponse.json(
       { sourceKey: 'netease', id, br, error: describeMusicError(err) },

@@ -38,9 +38,11 @@ export interface ShellOutboundMessage {
 }
 
 export interface MediaStatePayload {
-  status: 'playing' | 'paused' | 'stopped' | 'buffering';
+  status: 'playing' | 'paused' | 'stopped' | 'buffering' | 'error';
   position?: number;
   duration?: number;
+  /** status==='error' 时原生给的失败原因（ExoPlayer 错误码 + 消息） */
+  reason?: string;
 }
 
 export interface ShellInboundMessage {
@@ -93,20 +95,45 @@ function normalizePlatform(value: string | undefined): ShellPlatform {
   return 'web';
 }
 
-/** 是否运行在壳里 */
+/**
+ * 是否运行在壳里。
+ *
+ * 判断顺序（缺一不可，都是踩过的坑）：
+ *   1) __SHELL_IN_WEBVIEW__ —— 桌面端 preload 与 TV 壳会注入；
+ *   2) __SHELL_PLATFORM__   —— 同上；
+ *   3) 原生通道本身      —— **关键兜底**：安卓手机壳 2.0.18 及以前只注入了
+ *      __SHELL_SERVER_URL__ / __SHELL_ANDROID_BRIDGE__，`isShell()` 因此恒为 false，
+ *      音乐在壳内仍走 Web <audio>、原生 ExoPlayer 从未出声（用户反馈「根本不播放」）。
+ *      只要 ShellNative / ReactNativeWebView 存在，就一定在壳里，不需要标记。
+ */
 export function isShell(): boolean {
   const w = shellWindow();
   if (!w) return false;
   if (w.__SHELL_IN_WEBVIEW__ === true) return true;
-  // 兜底：壳若只注入了平台标记（老版本壳），也算在壳内
   const platform = w.__SHELL_PLATFORM__;
-  return platform === 'android' || platform === 'androidtv' || platform === 'windows';
+  if (platform === 'android' || platform === 'androidtv' || platform === 'windows') return true;
+  // 标记缺失时的兜底：注入过原生通道 → 必然在壳内
+  if (hasNativeChannel(w)) return true;
+  return false;
 }
 
 export function getShellPlatform(): ShellPlatform {
   const w = shellWindow();
   if (!w) return 'web';
-  return isShell() ? normalizePlatform(w.__SHELL_PLATFORM__) : normalizePlatform(w.__SHELL_PLATFORM__);
+  const platform = normalizePlatform(w.__SHELL_PLATFORM__);
+  if (platform !== 'web') return platform;
+  /**
+   * 平台标记缺失（老壳）时按 UA 推断：TV 壳会带 AndroidTV/电视 UA，
+   * 手机壳 UA 里必有 "Android"。推断只影响界面细节，不影响协议。
+   */
+  if (hasNativeChannel(w) && typeof navigator !== 'undefined') {
+    const ua = navigator.userAgent || '';
+    if (/Android/i.test(ua)) {
+      return /TV|BRAVIA|MiBOX|SHIELD|Android TV/i.test(ua) ? 'androidtv' : 'android';
+    }
+    return 'windows';
+  }
+  return platform;
 }
 
 /** 是否具备壳层 GPU 增强（FSR）能力 */
@@ -424,6 +451,7 @@ export function onMediaState(handler: (state: MediaStatePayload) => void): () =>
       status: payload.status,
       position: typeof payload.position === 'number' ? payload.position : undefined,
       duration: typeof payload.duration === 'number' ? payload.duration : undefined,
+      reason: typeof payload.reason === 'string' ? payload.reason : undefined,
     });
   });
 }
