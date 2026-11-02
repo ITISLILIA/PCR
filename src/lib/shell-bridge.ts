@@ -18,6 +18,7 @@ export type ShellMessageType =
   | 'media-pause'
   | 'media-seek'
   | 'media-meta'
+  | 'media-queue'
   | 'media-stop'
   | 'keep-awake-on'
   | 'keep-awake-off'
@@ -43,6 +44,11 @@ export interface MediaStatePayload {
   duration?: number;
   /** status==='error' 时原生给的失败原因（ExoPlayer 错误码 + 消息） */
   reason?: string;
+  /** 原生队列长度 / 当前下标（原生整队列托管时有效，用于自动连播对齐） */
+  queueCount?: number;
+  queueIndex?: number;
+  /** 原生自动切歌序号：每次变化代表"原生已经自己换了一首" */
+  trackSeq?: number;
 }
 
 export interface ShellInboundMessage {
@@ -59,6 +65,7 @@ export const SHELL_MESSAGE_TYPES: readonly ShellMessageType[] = [
   'media-pause',
   'media-seek',
   'media-meta',
+  'media-queue',
   'media-stop',
   'keep-awake-on',
   'keep-awake-off',
@@ -77,6 +84,12 @@ type ShellWindow = Window & {
   __SHELL_IN_WEBVIEW__?: boolean;
   __SHELL_PLATFORM__?: string;
   __SHELL_GPU_ENHANCE__?: boolean;
+  /**
+   * 壳自带原生播放器（目前只有安卓手机壳的 ExoPlayer 为 true）。
+   * TV 壳 / Windows 壳只应答 media-* 而不真正播放，必须显式为 false，
+   * 否则 web 会把音频交给"不存在的原生播放器"，表现为静音 + 进度不动。
+   */
+  __SHELL_MEDIA_NATIVE__?: boolean;
   __SHELL_VERSION__?: string;
   __SHELL_EMIT__?: (message: string | ShellInboundMessage) => void;
   __SHELL_BRIDGE_READY__?: boolean;
@@ -106,6 +119,16 @@ function normalizePlatform(value: string | undefined): ShellPlatform {
  *      音乐在壳内仍走 Web <audio>、原生 ExoPlayer 从未出声（用户反馈「根本不播放」）。
  *      只要 ShellNative / ReactNativeWebView 存在，就一定在壳里，不需要标记。
  */
+/**
+ * 壳是否自带原生音频播放器（只有它为 true 时，web 才把出声与进度交给原生）。
+ *
+ * 缺省 true：只有明确声明 false 的壳才降级为「web <audio> 自己播」。
+ * 手机安卓壳注入 true；TV 壳与 Windows 壳注入 false。
+ */
+export function hasNativeMedia(): boolean {
+  return isShell() && shellWindow()?.__SHELL_MEDIA_NATIVE__ !== false;
+}
+
 export function isShell(): boolean {
   const w = shellWindow();
   if (!w) return false;
@@ -328,9 +351,29 @@ export function shellMediaPause(): void {
 }
 
 /** 跳转到指定秒 */
-export function shellMediaSeek(positionSeconds: number): void {
+export function shellMediaSeek(positionSeconds: number, uri?: string): void {
   if (!Number.isFinite(positionSeconds) || positionSeconds < 0) return;
-  sendToShell('media-seek', { position: positionSeconds });
+  // 带上 uri：原生据此判断"网页要拖的是不是它当前这首"，不一致就不 seek，
+  // 避免自动切歌瞬间用旧播放头把新歌拖回开头。
+  sendToShell('media-seek', uri ? { position: positionSeconds, uri } : { position: positionSeconds });
+}
+
+/**
+ * 把整个播放队列交给原生（含每首的直链、标题、歌手）。
+ *
+ * 为什么需要：壳内 <audio> 是静音的，出声的是原生 ExoPlayer。只下发"当前一首"时
+ * 播完就没有下一项，原生停在 IDLE，表现为「不会自动连播」（用户实测）。
+ * 整队列下发后由 ExoPlayer 自己顺着播，后台/息屏也不受影响。
+ */
+export function shellMediaQueue(items: { uri: string; title?: string; artist?: string }[], index = 0): void {
+  const clean = items.filter((it) => it?.uri);
+  if (clean.length === 0) return;
+  sendToShell('media-queue', {
+    uris: clean.map((it) => it.uri),
+    titles: clean.map((it) => it.title ?? ''),
+    artists: clean.map((it) => (it.artist ?? '')),
+    index: Math.max(0, Math.min(index, clean.length - 1)),
+  });
 }
 
 /** 更新锁屏 / 通知栏元数据 */
@@ -452,6 +495,9 @@ export function onMediaState(handler: (state: MediaStatePayload) => void): () =>
       position: typeof payload.position === 'number' ? payload.position : undefined,
       duration: typeof payload.duration === 'number' ? payload.duration : undefined,
       reason: typeof payload.reason === 'string' ? payload.reason : undefined,
+      queueCount: typeof payload.queueCount === 'number' ? payload.queueCount : undefined,
+      queueIndex: typeof payload.queueIndex === 'number' ? payload.queueIndex : undefined,
+      trackSeq: typeof payload.trackSeq === 'number' ? payload.trackSeq : undefined,
     });
   });
 }

@@ -314,38 +314,74 @@ const COVER_TTL_MS = 6 * 60 * 60 * 1000;
 const COVER_MAX = 800;
 const coverCache = new Map<string, { url: string | null; at: number }>();
 
+function withSize(raw: string, size: number): string {
+  if (size === 300) return raw;
+  return raw.replace(/\?param=\d+y\d+$/, '?param=' + size + 'y' + size);
+}
+
+/**
+ * 批量取封面：**一次请求最多 200 个 id**（实测 3 个 id 一次返回 3 张）。
+ *
+ * 为什么必须批量：搜索结果一页 30 首，逐首取封面就是 30 个上游请求，
+ * 列表要等十几秒才出图，还容易触发频率限制。批量后一页一次请求。
+ */
+export async function fetchNeteaseCovers(ids: string[], size = 300): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const need: string[] = [];
+  for (const id of ids) {
+    if (!id || !/^\d{1,20}$/.test(id)) continue;
+    const hit = coverCache.get(id + '@' + size);
+    if (hit && Date.now() - hit.at < COVER_TTL_MS) {
+      if (hit.url) out[id] = hit.url;
+      continue;
+    }
+    if (!need.includes(id)) need.push(id);
+  }
+  // 一次最多 200 个，超出分批
+  for (let i = 0; i < need.length; i += 200) {
+    const chunk = need.slice(i, i + 200);
+    try {
+      const api =
+        'https://music.163.com/api/song/detail/?ids=' +
+        encodeURIComponent('[' + chunk.join(',') + ']') +
+        '&appver=8.10.05';
+      const data = await upstreamJson<{ songs?: { id?: number | string; album?: { picUrl?: string } }[] }>(
+        api,
+        { headers: neteaseHeaders() },
+        8000,
+      );
+      const got = new Map<string, string>();
+      for (const song of data?.songs ?? []) {
+        const sid = String(song?.id ?? '');
+        const raw = song?.album?.picUrl;
+        if (sid && typeof raw === 'string' && raw.startsWith('http')) got.set(sid, withSize(raw, size));
+      }
+      for (const id of chunk) {
+        const url = got.get(id) ?? null;
+        if (url) out[id] = url;
+        rememberCover(id, size, url);
+      }
+    } catch {
+      // 整批失败：短 TTL 记失败，避免列表反复打同一个坏接口
+      for (const id of chunk) rememberCover(id, size, null, 60_000);
+    }
+  }
+  return out;
+}
+
+function rememberCover(songId: string, size: number, url: string | null, ttlOverrideMs?: number) {
+  if (coverCache.size >= COVER_MAX) coverCache.clear();
+  const at = ttlOverrideMs ? Date.now() - COVER_TTL_MS + ttlOverrideMs : Date.now();
+  coverCache.set(songId + '@' + size, { url, at });
+}
+
 /** 网易云官方 song detail 取封面（带 Referer/UA，免登录可用） */
 export async function fetchNeteaseCover(songId: string, size = 300): Promise<string | null> {
   if (!songId || !/^\d{1,20}$/.test(songId)) return null;
-  const key = songId + '@' + size;
-  const hit = coverCache.get(key);
+  const hit = coverCache.get(songId + '@' + size);
   if (hit && Date.now() - hit.at < COVER_TTL_MS) return hit.url;
-
-  let url: string | null = null;
-  try {
-    const api =
-      'https://music.163.com/api/song/detail/?ids=' +
-      encodeURIComponent('[' + songId + ']') +
-      '&appver=8.10.05';
-    const data = await upstreamJson<{ songs?: { album?: { picUrl?: string } }[] }>(
-      api,
-      { headers: neteaseHeaders() },
-      6000,
-    );
-    const raw = data?.songs?.[0]?.album?.picUrl;
-    if (typeof raw === 'string' && raw.startsWith('http')) {
-      // 官方给的是 300y300 左右的图，尺寸不同只改查询参数
-      url = size === 300 ? raw : raw.replace(/\?param=\d+y\d+$/, '?param=' + size + 'y' + size);
-    }
-  } catch {
-    url = null;
-  }
-
-  if (coverCache.size >= COVER_MAX) coverCache.clear();
-  coverCache.set(key, { url, at: Date.now() });
-  // 失败也缓存（短 TTL），避免同一张坏图被反复重试拖慢列表
-  if (url == null) coverCache.set(key, { url: null, at: Date.now() - COVER_TTL_MS + 60_000 });
-  return url;
+  const batch = await fetchNeteaseCovers([songId], size);
+  return batch[songId] ?? null;
 }
 
 // —— 适配器接口 ——

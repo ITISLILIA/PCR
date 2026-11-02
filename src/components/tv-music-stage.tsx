@@ -26,8 +26,10 @@ export function TvMusicStage() {
 
   // 歌词常显面板已按需求移除：歌词会挤占听歌页内容。全屏模式里仍可看歌词。
 
-  // 服务端取链返回的 cover 优先：本地 base64(picId) 公式已失效
-  const coverUrl = useMusicPlayer.getState().cover ?? trackCoverUrl(track) ?? undefined;
+  // 服务端取链返回的 cover 优先：本地 base64(picId) 公式已失效。
+  // 必须用订阅（useMusicPlayer((s)=>s.cover)）而不是 getState()，否则封面异步到达时不会重渲染。
+  const fetchedCover = useMusicPlayer((s) => s.cover);
+  const coverUrl = fetchedCover ?? trackCoverUrl(track) ?? undefined;
   const cover = coverUrl ? coverProxyUrl(coverUrl) ?? coverUrl : undefined;
   const progress = duration > 0 ? Math.min(1, position / duration) : 0;
 

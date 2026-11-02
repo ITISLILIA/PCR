@@ -131,13 +131,28 @@ export function MusicFullscreen() {
   const [strongScrim, setStrongScrim] = useState(false);
   const [audioReactive, setAudioReactive] = useState(false);
 
-  // 沉浸页进度条拖动本地值：拖动期间不被 timeupdate 回滚，松手才真正 seek
+  /**
+   * 沉浸页进度条拖动本地值：拖动期间不被原生进度回滚，松手才真正 seek。
+   *
+   * 之前的坑：只监听 pointerup/pointercancel。WebView 里手指抬起事件经常丢失，
+   * 拖完既不 seek 也卡住拖动态（用户实测「进度条拖不动」）。现在三条路兜底：
+   *   1) 任意 input 都进入拖动态（不等 pointerdown）
+   *   2) 松手（pointerup/pointercancel/change/blur）都提交
+   *   3) 1.2 秒没有新输入自动提交，避免永久卡住
+   */
   const [seekValue, setSeekValue] = useState<number | null>(null);
   const seekDraggingRef = useRef(false);
+  const lastSeekInputRef = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const audioLevelRef = useRef(0);
-  const cover = trackCoverUrl(track ?? undefined);
+  /**
+   * 封面必须订阅 store：服务端批量/取链解析出来的 cover 是异步写入 store 的，
+   * 之前用 trackCoverUrl(track)（本地 base64(picId) 公式，已全面 404）拿不到图，
+   * 沉浸页背景与封面扩展动画于是整块缺失（用户实测「没有封面」）。
+   */
+  const storeCover = useMusicPlayer((s) => s.cover);
+  const cover = storeCover ?? trackCoverUrl(track ?? undefined);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 歌词：切歌时重新拉
@@ -354,6 +369,25 @@ export function MusicFullscreen() {
     // 依赖 segment 会在拖动进度条（歌词分段变化）时重建音频图 -> 抛错 + 播放中断 + canvas 闪烁。
   }, [open]);
 
+  /** 提交一次 seek 并退出拖动态（幂等：重复调用只生效一次） */
+  const commitSeek = useCallback((v: number | null) => {
+    if (!seekDraggingRef.current) return;
+    seekDraggingRef.current = false;
+    setSeekValue(null);
+    if (v != null && Number.isFinite(v)) onSeekRef.current(v);
+  }, []);
+
+  const onSeekRef = useRef<(sec: number) => void>(() => {});
+
+  /** 拖动兜底：1.2 秒没有新输入就认为松手了 */
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (!seekDraggingRef.current) return;
+      if (Date.now() - lastSeekInputRef.current > 1200) commitSeek(seekValue);
+    }, 300);
+    return () => clearInterval(t);
+  }, [seekValue, commitSeek]);
+
   const progressPct = useMemo(() => {
     const shown = seekValue ?? currentTime;
     const total = duration || track?.duration || 0;
@@ -364,6 +398,7 @@ export function MusicFullscreen() {
   if (!open) return null;
 
   const onSeek = (sec: number) => actions.seek(sec);
+  onSeekRef.current = onSeek;
 
   return (
     <div
@@ -468,30 +503,26 @@ export function MusicFullscreen() {
               data-tv-focusable
               onPointerDown={() => {
                 seekDraggingRef.current = true;
+                lastSeekInputRef.current = Date.now();
               }}
-              onPointerUp={() => {
-                // 关键：松手时必须真正 seek。此前只清空 seekValue 不跳转，
-                // 用户拖完进度条毫无反应（沉浸模式「拖不动」的根因）。
-                const v = seekValue;
-                seekDraggingRef.current = false;
-                setSeekValue(null);
-                if (v != null) onSeek(v);
-              }}
-              onPointerCancel={() => {
-                const v = seekValue;
-                seekDraggingRef.current = false;
-                setSeekValue(null);
-                if (v != null) onSeek(v);
-              }}
+              onPointerUp={() => commitSeek(seekValue)}
+              onPointerCancel={() => commitSeek(seekValue)}
+              onPointerLeave={() => commitSeek(seekValue)}
               onInput={(e: React.FormEvent<HTMLInputElement>) => {
                 // 拖动中只更新本地显示值，不逐帧 seek（避免频繁打断缓冲）
+                seekDraggingRef.current = true;
+                lastSeekInputRef.current = Date.now();
                 setSeekValue(Number((e.target as HTMLInputElement).value));
               }}
               onChange={(e) => {
+                // 桌面/键盘：change 即提交；触屏拖动中 change 也会在 input 之后触发，
+                // 此时不提交，等 pointerup 或超时兜底（否则一拖就中断缓冲）
                 const v = Number(e.target.value);
+                lastSeekInputRef.current = Date.now();
                 setSeekValue(v);
                 if (!seekDraggingRef.current) onSeek(v);
               }}
+              onBlur={() => commitSeek(seekValue)}
               className="ms-range"
               style={{ touchAction: 'none', backgroundSize: progressPct + '% 100%' }}
             />

@@ -203,8 +203,66 @@ export function neteaseCoverDirect(picId: string | undefined, size = 300): strin
   return 'https://p2.music.126.net/' + encoded + '/' + picId + '.jpg?param=' + size + 'y' + size;
 }
 
+/**
+ * 覆盖封面（批量解析结果）。Map 是模块级单例：搜索列表、歌单、队列共用，
+ * 组件重渲染不重复请求；缓存命中直接同步返回，首帧就能出图。
+ */
+const coverOverrides = new Map<string, string>();
+let pendingCoverIds = new Set<string>();
+let coverTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 已解析到的封面（同步；未解析返回 undefined） */
+export function resolvedCover(id: string | undefined): string | undefined {
+  if (!id) return undefined;
+  return coverOverrides.get(id);
+}
+
+/**
+ * 批量补封面：一页 30 首只打一次 /api/music/cover。
+ *
+ * 为什么必须批量：网易云旧公式 base64(picId) 已全面 404，封面只能由服务端
+ * song detail 现取；逐首请求会让列表「先出一行图、再出一条请求」地拖十几秒。
+ * 请求按 120ms 合并（同一帧内挂载的多行合成一次请求），成功后触发 once 回调刷新。
+ */
+export function requestCovers(ids: (string | undefined)[], onReady?: () => void): void {
+  let added = false;
+  for (const id of ids) {
+    if (!id || coverOverrides.has(id) || pendingCoverIds.has(id)) continue;
+    pendingCoverIds.add(id);
+    added = true;
+  }
+  if (added && onReady) coverReadyListeners.add(onReady);
+  else if (onReady && !added) return;
+  if (!added || coverTimer) return;
+  coverTimer = setTimeout(() => {
+    coverTimer = null;
+    const batch = Array.from(pendingCoverIds).slice(0, 100);
+    pendingCoverIds = new Set(Array.from(pendingCoverIds).slice(100));
+    void fetch('/api/music/cover?size=300&ids=' + batch.join(','))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { covers?: Record<string, string> } | null) => {
+        const covers = d?.covers ?? {};
+        for (const [k, v] of Object.entries(covers)) if (v) coverOverrides.set(k, v);
+        // 没拿到的也记下来，避免反复重试（服务端也有 6h 缓存）
+        for (const id of batch) if (!covers[id]) coverOverrides.set(id, '');
+        for (const fn of coverReadyListeners) fn();
+        coverReadyListeners.clear();
+      })
+      .catch(() => {
+        for (const id of batch) coverOverrides.set(id, '');
+        for (const fn of coverReadyListeners) fn();
+        coverReadyListeners.clear();
+      });
+  }, 120);
+}
+
+const coverReadyListeners = new Set<() => void>();
+
 /** 曲目的展示用封面（原始 URL，未代理） */
 export function trackCoverUrl(track: Pick<MusicTrack, 'picId' | 'source'> | null | undefined): string | undefined {
+  // 服务端批量解析结果优先（本地公式已失效）
+  const override = resolvedCover((track as { id?: string } | null | undefined)?.id);
+  if (override) return override;
   if (!track?.picId) return undefined;
   if (track.source === 'netease') return neteaseCoverDirect(track.picId);
   return undefined;

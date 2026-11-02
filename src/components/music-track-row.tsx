@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { cn, formatTime } from '@/lib/utils';
 import type { MusicTrack } from '@/lib/types';
-import { coverProxyUrl, trackCoverUrl } from '@/lib/music/api-client';
+import { coverProxyUrl, trackCoverUrl, requestCovers, resolvedCover } from '@/lib/music/api-client';
 import { MusicNoteIcon, PlayIcon, PlusCircleIcon, HeartIcon, DotsIcon, DownloadIcon } from './music-icons';
 import { SmartImage } from './smart-image';
 
@@ -48,7 +48,15 @@ export function MusicTrackRow({
 }: MusicTrackRowProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
-  const cover = trackCoverUrl(track);
+  /**
+   * 封面：服务端批量解析（/api/music/cover）优先，本地公式已失效。
+   * 挂载即登记本行 id，同一批行合并成一次请求，返回后再刷新。
+   */
+  const [, forceCover] = useState(0);
+  useEffect(() => {
+    requestCovers([track.id], () => forceCover((n) => n + 1));
+  }, [track.id]);
+  const cover = trackCoverUrl(track) ?? resolvedCover(track.id);
 
   useEffect(() => {
     if (!menuOpen) return;

@@ -31,7 +31,7 @@ import {
   MAX_REFRESH_RETRY,
   SINGLE_LOOP_GAP_MS,
 } from '@/lib/music/player-core';
-import { isShell, shellMediaPause, shellMediaPlay, shellMediaSeek, shellMediaStop, shellKeepAwake, onMediaState } from '@/lib/shell-bridge';
+import { hasNativeMedia, isShell, shellMediaPause, shellMediaPlay, shellMediaQueue, shellMediaSeek, shellMediaStop, shellKeepAwake, onMediaState } from '@/lib/shell-bridge';
 import { diag } from '@/lib/diag-log';
 import { SmartImage } from './smart-image';
 import { useToast } from './toast';
@@ -64,6 +64,9 @@ import { MusicQueuePanel } from './music-queue-panel';
  *   1) 任何一次 input/change 都把 dragging 置为 true（不等 pointerdown）
  *   2) 超时 1200ms 无新输入自动结束拖动（兜底，避免永久卡住）
  */
+/** 原生队列预取：当前曲之后最多提前取好几首直链 */
+const PREFETCH_AHEAD = 3;
+
 function useSeekingValue(current: number, duration: number, onCommit?: (v: number) => void) {
   const [dragging, setDragging] = useState(false);
   const [value, setValue] = useState(0);
@@ -99,7 +102,20 @@ export function MusicPlayerBar() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   /** 重连锁时要续播到的位置（store 会被原生状态回写，不能当作续播依据） */
   const resumeAtRef = useRef<number | null>(null);
+  /** 原生自动切歌序号：只处理一次，避免同一事件反复改写 store */
+  const nativeSeqRef = useRef(0);
+  /** 队列下发序号：异步取链期间用户切歌就作废旧结果 */
+  const queueSeqRef = useRef(0);
+  /** 这次下发给原生的队列「从第几首开始」（原生回传的 queueIndex 是段内下标） */
+  const nativeSegBaseRef = useRef(0);
   const state = useMusicPlayer();
+  /**
+   * 只有「壳自带的原生播放器」才接管出声与进度。
+   * 手机安卓壳有 ExoPlayer（ShellProtocol 实现 media-*），TV 壳只是应答 ok
+   * （见 androidtv ShellBridge 的 media-* 分支），Windows 壳也不是 media3。
+   * 拿不到这个能力标记时按「有原生播放器」处理，保持手机端既有行为。
+   */
+  const nativeMedia = hasNativeMedia();
 
   /**
    * 把真实播放器暴露给全屏页 / 列表的动作桥（src/components/music-player-actions.ts）。
@@ -114,7 +130,7 @@ export function MusicPlayerBar() {
         if (!audio) return;
         audio.currentTime = Math.max(0, Math.min(sec, audio.duration || sec));
         useMusicPlayer.setState({ currentTime: audio.currentTime });
-        if (isShell()) shellMediaSeek(audio.currentTime);
+        if (nativeMedia) shellMediaSeek(audio.currentTime, useMusicPlayer.getState().src ?? undefined);
       },
       retry: () => {
         useMusicPlayer.setState({ refresh: resetRefresh() });
@@ -133,8 +149,9 @@ export function MusicPlayerBar() {
    * 仅在播放中启用轮询，暂停即停，避免空转耗电。
    */
   useEffect(() => {
-    // 壳内播放头以原生 media-state 为准，轮询原生值会互相打架
-    if (isShell()) return;
+    // 有原生播放器的壳：播放头以 media-state 为准，轮询会互相打架。
+    // 没有原生播放器的壳（TV / Windows）必须靠这里驱动，否则进度条和歌词完全不动。
+    if (nativeMedia) return;
     const id = window.setInterval(() => {
       const audio = audioRef.current;
       if (!audio || audio.paused) return;
@@ -148,7 +165,7 @@ export function MusicPlayerBar() {
       });
     }, 250);
     return () => window.clearInterval(id);
-  }, []);
+  }, [nativeMedia]);
 
   const handleNext = useCallback(() => {
     useMusicPlayer.getState().next();
@@ -229,6 +246,57 @@ export function MusicPlayerBar() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track?.id, track?.source, wanting, src]);
 
+  /**
+   * 壳内：把整个队列托管给原生，实现自动连播。
+   *
+   * 触发时机只有「队列或当前下标变化」。原生拿到整队列后自己顺着播，
+   * 播到下一首时回传 trackSeq，上面的 media-state 处理再同步 UI。
+   * 不在这里逐首下发 media-play：那样每首歌都要等 web 决策一次，
+   * 后台/息屏时 web 被挂起，必然出现「放完一首就停」（用户实测）。
+   */
+  useEffect(() => {
+    if (!nativeMedia) return;
+    const st = useMusicPlayer.getState();
+    if (st.queue.length === 0 || st.index < 0) return;
+    const seq = ++queueSeqRef.current;
+    void (async () => {
+      /**
+       * 当前这首一定有直链（src）；后面**连续几首**也提前取好（最多预取 3 首），
+       * 这样原生播完自动跳下一首时立刻有流，不会因为要等 web 取链而卡住。
+       * 服务端有 7 分钟直链缓存，同一首歌不会重复请求上游，预取成本很低。
+       */
+      const uris: string[] = st.queue.map(() => '');
+      const cur = audioRef.current?.src || st.src;
+      if (cur) uris[st.index] = cur;
+      if (st.mode !== 'single') {
+        let prefetched = 0;
+        for (let i = st.index + 1; i < st.queue.length && prefetched < PREFETCH_AHEAD; i++) {
+          prefetched++;
+          try {
+            const d = await musicApi.url(st.queue[i].track, 320);
+            if (d.url) uris[i] = d.url;
+          } catch {
+            /* 这一首取不到就跳过，原生播到它之前会停，UI 侧仍可手动切歌 */
+          }
+        }
+      }
+      // 期间用户已经切歌/换队列：丢弃这次结果
+      if (queueSeqRef.current !== seq) return;
+      // 只把「连续可播」的一段交给原生：中间有空洞会让整段播放在第 N 首断掉
+      let end = st.index;
+      while (end + 1 < uris.length && uris[end + 1]) end++;
+      const items: { uri: string; title: string; artist: string }[] = [];
+      for (let i = st.index; i <= end; i++) {
+        const q = st.queue[i];
+        items.push({ uri: uris[i], title: q.track.name, artist: q.track.artist.join(' / ') });
+      }
+      nativeSegBaseRef.current = st.index;
+      shellMediaQueue(items, 0);
+      diag('info', 'music', '原生队列已下发', { count: items.length, index: st.index });
+    })();
+    // 只在队列变化/切歌时下发
+  }, [state.queue.length, state.index, src, nativeMedia]);
+
   // —— 播放 / 暂停（由用户意图驱动） ——
   useEffect(() => {
     const audio = audioRef.current;
@@ -251,10 +319,10 @@ export function MusicPlayerBar() {
     const audio = audioRef.current;
     if (!audio) return;
     // 壳内出声的是原生播放器：Web 端音量恒为 0，否则 muted 失效时会双声道
-    const shell = isShell();
+    const shell = nativeMedia;
     audio.volume = shell || muted ? 0 : volume;
     audio.muted = muted || shell;
-  }, [volume, muted]);
+  }, [volume, muted, nativeMedia]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -272,7 +340,13 @@ export function MusicPlayerBar() {
    * 原生通过 media-state 回传 position/duration 供 UI 使用。
    */
   useEffect(() => {
-    if (!isShell() || !src || !track) return;
+    if (!nativeMedia || !src || !track) return;
+    /**
+     * TV 壳没有原生播放器（ShellBridge 对 media-* 只应答 ok），
+     * 声音必须由 Web <audio> 出：所以 TV 上绝不能静音，也绝不能跳过 timeupdate，
+     * 否则就是用户看到的「进度条和歌词不动」。
+     */
+    if (!nativeMedia) return;
     const audio = audioRef.current;
     // 静音：避免与原生 ExoPlayer 双声道叠加。
     // 同时彻底降为 0 音量：部分机型 muted 属性被 ExoPlayer 抢焦点后会失效，
@@ -285,22 +359,28 @@ export function MusicPlayerBar() {
       title: track.name,
       artist: track.artist.join(' / '),
       album: track.album,
-      artwork: coverProxyUrl(trackCoverUrl(track)) ?? undefined,
+      // 通知栏/锁屏封面：优先用服务端解析到的封面（本地公式已失效）
+      artwork: coverProxyUrl(state.cover ?? trackCoverUrl(track)) ?? undefined,
       duration: duration || track.duration,
       id: track.id,
     });
     // 只在直链变化时下发一次，避免进度更新时反复调用原生层
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [src]);
+  }, [src, nativeMedia]);
 
   /**
    * 壳内进度以原生播放器为准：<audio> 在后台会被系统挂起，它的 currentTime
    * 不再可靠。订阅 media-state 把原生的 position/duration 写回 store。
    */
   useEffect(() => {
-    if (!isShell()) return;
+    if (!nativeMedia) return;
     return onMediaState((st) => {
       const patch: { currentTime?: number; duration?: number; playing?: boolean; buffering?: boolean } = {};
+      /**
+       * 位置只在原生真的在播、或明确暂停时才写。
+       * 之前的版本只在 playWhenReady 为真时原生才上报进度，缓冲/恢复期间一律静默，
+       * web 侧于是既没有进度条走动也没有歌词滚动（用户实测「进度条和歌词不动」）。
+       */
       if (typeof st.position === 'number' && st.position >= 0) patch.currentTime = st.position / 1000;
       if (typeof st.duration === 'number' && st.duration > 0) patch.duration = st.duration / 1000;
       if (st.status === 'playing') { patch.playing = true; patch.buffering = false; }
@@ -313,6 +393,38 @@ export function MusicPlayerBar() {
       }
       else if (st.status === 'buffering') patch.buffering = true;
       if (Object.keys(patch).length > 0) useMusicPlayer.setState(patch);
+      /**
+       * 原生自己播到下一首（整队列托管）：把 store 的曲目同步过去，
+       * 否则 UI 会一直显示上一首，而声音已经换了（「自动连播但对不上歌名」）。
+       * seq 变化只处理一次。
+       */
+      if (typeof st.trackSeq === 'number' && st.trackSeq !== nativeSeqRef.current) {
+        const first = nativeSeqRef.current === 0;
+        nativeSeqRef.current = st.trackSeq;
+        /**
+         * 原生回传的 queueIndex 是「本次下发给它的那一段」里的下标，不是整个歌单的下标。
+         * 下发时只挑了「从当前首开始连续可播」的一段，所以这里要先还原成全局下标，
+         * 否则连播第二首就会对错歌名（甚至越界）。
+         */
+        const st2 = useMusicPlayer.getState();
+        const segBase = nativeSegBaseRef.current;
+        const globalIndex = segBase + (typeof st.queueIndex === 'number' ? st.queueIndex : 0);
+        if (!first && globalIndex >= 0 && globalIndex < st2.queue.length && globalIndex !== st2.index) {
+          // 不动 src/wanting：原生已经在放新歌了，这里只对齐 UI 曲目
+          const nextTrack = st2.queue[globalIndex].track;
+          useMusicPlayer.setState({
+            index: globalIndex,
+            track: nextTrack,
+            currentTime: 0,
+            duration: nextTrack.duration || st2.duration,
+            playing: true,
+            wanting: true,
+            error: null,
+            cover: null,
+          });
+          diag('info', 'music', '原生自动切歌', { index: globalIndex });
+        }
+      }
       if (st.status === 'error') {
         // 原生播放失败此前完全静默（诊断日志里一条都没有），这里必须打出来
         diag('error', 'music', 'native-error', { reason: st.reason ?? '未知' });
@@ -325,7 +437,7 @@ export function MusicPlayerBar() {
         dur: typeof st.duration === 'number' ? Math.round(st.duration) : undefined,
       });
     });
-  }, []);
+  }, [nativeMedia]);
 
   /**
    * 「最近播放」镜像：写 localStorage 供遥控页（/devices）推送当前媒体时读取。
@@ -372,7 +484,10 @@ export function MusicPlayerBar() {
       ['seekto', (d) => {
         const pos = (d as MediaSessionActionDetails).seekTime ?? 0;
         const audio = audioRef.current;
-        if (audio) audio.currentTime = pos;
+        if (!audio) return;
+        audio.currentTime = pos;
+        useMusicPlayer.setState({ currentTime: pos });
+        if (nativeMedia) shellMediaSeek(pos, useMusicPlayer.getState().src ?? undefined);
       }],
     ];
     for (const [action, handler] of handlers) {
@@ -475,6 +590,12 @@ export function MusicPlayerBar() {
   );
 
   const handleEnded = useCallback(() => {
+    /**
+     * 壳内 Audio 元素静音，且后台时会被系统挂起，ended 根本不可靠；
+     * 自动连播由原生整队列负责（见下面的 media-queue），这里只在原生
+     * 也报告队列已尽时做一次兜底。
+     */
+    if (nativeMedia) return;
     useMusicPlayer.getState().saveHistory(useMusicPlayer.getState().duration);
     const mode = useMusicPlayer.getState().mode;
     if (mode === 'single') {
@@ -489,7 +610,7 @@ export function MusicPlayerBar() {
       return;
     }
     useMusicPlayer.getState().next(true);
-  }, []);
+  }, [nativeMedia]);
 
   /**
    * 封面：本地公式已不可信（网易云 base64(picId) 实测 404），
@@ -525,7 +646,13 @@ export function MusicPlayerBar() {
   // 壳内告知暂停/播放状态 + 屏幕常亮（TV 播放必需）
   useEffect(() => {
     if (!isShell()) return;
+    /**
+     * 注意：屏幕常亮对所有壳都下发（电视上尤其需要，否则播着播着息屏），
+     * 但 media-play/pause 只有带原生播放器的壳才发——TV / Windows 壳没有
+     * 原生播放器，发了也没人播，反而会让 store 与真实出声脱节。
+     */
     shellKeepAwake(playing);
+    if (!nativeMedia) return;
     if (playing) shellMediaPlay(useMusicPlayer.getState().src ?? '', {
       title: track?.name ?? '',
       artist: track?.artist.join(' / '),
@@ -535,12 +662,12 @@ export function MusicPlayerBar() {
     else shellMediaPause();
     // 只在播放状态翻转时同步，进度更新不重复下发
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing]);
+  }, [playing, nativeMedia]);
 
   useEffect(() => {
-    if (!isShell()) return;
+    if (!nativeMedia) return;
     return () => shellMediaStop();
-  }, []);
+  }, [nativeMedia]);
 
   const seek = (pos: number) => {
     const audio = audioRef.current;
@@ -549,7 +676,7 @@ export function MusicPlayerBar() {
     audio.currentTime = target;
     useMusicPlayer.setState({ currentTime: audio.currentTime });
     // 壳内出声的是原生播放器：seek 必须同时下发给它，否则只是"网页时间轴"跳了
-    if (isShell()) shellMediaSeek(target);
+    if (nativeMedia) shellMediaSeek(target, useMusicPlayer.getState().src ?? undefined);
   };
 
   const cover = state.cover || trackCoverUrl(track);
@@ -560,7 +687,8 @@ export function MusicPlayerBar() {
     const d = duration || audio.duration || 0;
     audio.currentTime = Math.max(0, Math.min(v, d));
     useMusicPlayer.setState({ currentTime: audio.currentTime });
-    if (isShell()) shellMediaSeek(audio.currentTime);
+    // 壳内拖进度条：原生必须收到同一个位置，否则"网页跳了、声音没跳"（用户实测拖不动）
+    if (nativeMedia) shellMediaSeek(audio.currentTime, useMusicPlayer.getState().src ?? undefined);
   });
   const hasTrack = Boolean(track);
 
@@ -590,12 +718,12 @@ export function MusicPlayerBar() {
          * 表现为「切到后台/切回来之后就不播了」（用户实测）。
          * 壳内播放状态唯一可信来源是原生回传的 media-state，这里直接忽略。
          */
-        onPause={() => { if (!isShell()) useMusicPlayer.setState({ playing: false }); }}
+        onPause={() => { if (!nativeMedia) useMusicPlayer.setState({ playing: false }); }}
         onWaiting={() => useMusicPlayer.setState({ buffering: true })}
         onPlaying={() => useMusicPlayer.setState({ buffering: false, playing: true })}
         onLoadStart={() => {
           // 新直链（换曲 / 重连锁）开始加载：播放头先归零，避免拿上一首的进度去续播
-          if (isShell()) return;
+          if (nativeMedia) return;
           resumeAtRef.current = null;
         }}
         onCanPlay={(e) => {
@@ -631,7 +759,7 @@ export function MusicPlayerBar() {
            * 就会出现「切回前台进度条先跳 0 再跳回来」（用户实测）。
            * 壳内的播放头一律以 media-state 为准。
            */
-          if (isShell()) return;
+          if (nativeMedia) return;
           const pos = audio.currentTime;
           useMusicPlayer.setState({
             currentTime: pos,
