@@ -24,7 +24,7 @@ const RELEASES: { version: string; date: string; notes: string[]; downloadUrl?: 
 ];
 
 /** 与站点 /api/status 的 version（2.21.1 系）不同，这是**客户端发布版本**（2.0.x 系） */
-const CLIENT_VERSION = '2.0.19';
+const CLIENT_VERSION = '2.0.20';
 
 function compareVersion(a: string, b: string): number {
   const pa = a.split('.').map(Number);
