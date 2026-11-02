@@ -38,6 +38,11 @@ function compareVersion(a: string, b: string): number {
 
 export default function VersionPage() {
   const [updateAvailable, setUpdateAvailable] = useState<null | { version: string; downloadUrl: string }>(null);
+  /**
+   * 精简版（lite）与完整版是两条发布线：精简版一般落后一个版本、也不含小北源。
+   * 不区分的话，精简版用户会一直被提示更新，点过去下的却是完整版。
+   */
+  const [lite, setLite] = useState(false);
 
   useEffect(() => {
     // 从下载站拉最新版本号（纯静态文本，无 CORS 问题则直接用；失败静默）
@@ -49,6 +54,10 @@ export default function VersionPage() {
           setUpdateAvailable({ version: v, downloadUrl: DOWNLOAD_SITE });
         }
       })
+      .catch(() => {});
+    fetch('/api/status', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setLite(d?.lite === true))
       .catch(() => {});
   }, []);
 
@@ -73,7 +82,10 @@ export default function VersionPage() {
               <span className="text-accent text-lg">⬆</span>
               <span className="text-sm font-semibold text-content">发现新版本 {updateAvailable.version}</span>
             </div>
-            <p className="text-xs text-muted mb-3">当前 {CLIENT_VERSION}，新版本包含修复与改进，建议更新。</p>
+            <p className="text-xs text-muted mb-3">
+              当前 {CLIENT_VERSION}，新版本包含修复与改进，建议更新。
+              {lite && '（精简版单独发版，不跟随完整版版本号，可忽略本提示。）'}
+            </p>
             <a
               href={updateAvailable.downloadUrl}
               target="_blank"

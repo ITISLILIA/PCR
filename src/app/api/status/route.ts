@@ -27,5 +27,11 @@ export async function GET(req: Request) {
     defaultRecommendSource: getEnvRecommendSource() ?? null,
     // 部署者通过 DEFAULT_IMAGE_MODE 指定的封面图加载方式默认值（未配置时为 null）
     defaultImageMode: getEnvImageMode() ?? null,
+    /**
+     * 精简版（lite）产物：预置源里没有 flymusics 小北源。
+     * 前端据此判断「这是精简版」，更新提示要与下载站的精简版渠道对齐，
+     * 而不是拿完整版的版本号去催更。
+     */
+    lite: !getEnvSources().some((s) => String(s.url || '').startsWith('flymusics:')),
   });
 }
