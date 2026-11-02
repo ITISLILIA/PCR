@@ -187,6 +187,13 @@ export function PlayerShell({
     /^https:\/\/tyjxbox\.bfmzdx\.cn\/\?url=v2\./.test(u);
   const isIframeEpisode = isTyjxboxPlayerUrl(url);
   const iframeSrc = isIframeEpisode ? url : null;
+  // 平台集的真实 <video>：iframe 里播，这里静默解析同一份地址只为拿时长（见下方 noteIframeDuration）。
+  // 无画面、无声音、不自动播放，放 onPlayerApi 是为了让 watch 页的进度/跳过片尾逻辑照常工作。
+  const iframeVideoRef = useRef<HTMLVideoElement | null>(null);
+  const iframeDetachRef = useRef<(() => void) | null>(null);
+  // 探测到的真实媒体地址（m3u8/blob）；有它就说明我们能自己播，可接管 iframe
+  const iframeMediaUrlRef = useRef<string | null>(null);
+  const [iframeTakeover, setIframeTakeover] = useState(false);
   const playbackStartedRef = useRef(false);
   // 起播阶段的 video 元素级错误允许自愈重试一次（重建 hls/MSE）
   const videoErrorRetryUsedRef = useRef(false);
@@ -519,8 +526,12 @@ export function PlayerShell({
 
   // —— 创建播放器（仅一次，挂载即创建） ——
   useEffect(() => {
+    // 平台集走 iframe，容器 <div> 根本不在 DOM 里：此时不建 Artplayer（原先靠 ref 为空兜底，
+    // 但那个判断会随渲染顺序偶尔为真，明确用地址判定更稳）。
+    if (isTyjxboxPlayerUrl(propsRef.current.url)) return;
     if (!containerRef.current || !propsRef.current.url) return;
-    const initialUrl = propsRef.current.url;
+    // 接管后的地址是探测出来的真实清单，不是 props 里的 tyjxbox 页面地址
+    const initialUrl = iframeTakeover ? iframeMediaUrlRef.current || propsRef.current.url : propsRef.current.url;
     // ArtPlayer 默认 3 秒才隐藏控制栏；桌面失去鼠标悬停后缩短为 0.8 秒。
     // 触屏没有 hover，自动隐藏会让按钮来不及点（issue #937）：改为常驻，
     // 由「点按视频 toggle」收起。CONTROL_HIDE_TIME 是 static，创建后修改立即生效。
@@ -1163,8 +1174,10 @@ export function PlayerShell({
       hlsRef.current = null;
       recoveryRef.current?.dispose();
       getVideoPrefetcher().stop();
-      // 播放页可能仍持有读取接口：销毁前显式置空，避免「记录当前」读到已销毁实例
-      propsRef.current.onPlayerApi?.(null);
+      // 播放页可能仍持有读取接口：销毁前显式置空，避免「记录当前」读到已销毁实例。
+      // iframe 模式下 <video> 不重建（切换集只换 src），置空由时长探测 effect 自己负责，
+      // 这里再置空会把刚回填的时长抹掉，表现为「iframe 集进度条又变回 0」。
+      if (!isIframeEpisode) propsRef.current.onPlayerApi?.(null);
       art.destroy();
       artRef.current = null;
     };
@@ -1214,6 +1227,128 @@ export function PlayerShell({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
 
+  /**
+   * 平台集（iframe）拿到时长后回填给 watch 页。
+   *
+   * iframe 里的播放状态我们读不到，但「这一集多长」只要解析一次就能知道：
+   * 进度条、跳转、跳过片尾、连播判定全都依赖 duration，缺了它就等于没有进度。
+   * 这里把隐藏 <video> 的读取接口交给上层，位置按 0 处理——真正的播放进度由对方播放器掌握。
+   */
+  const noteIframeDuration = (seconds: number, mediaUrl?: string) => {
+    if (!iframeVideoRef.current) return;
+    const v = iframeVideoRef.current;
+    iframeMediaUrlRef.current = mediaUrl ?? null;
+    propsRef.current.onPlayerApi?.({
+      getCurrentTime: () => Number(v.currentTime) || 0,
+      getDuration: () => seconds,
+      seek: (s: number) => {
+        try {
+          v.currentTime = s;
+        } catch {
+          /* 清单还没就绪，忽略 */
+        }
+      },
+      pause: () => {
+        try {
+          v.pause();
+        } catch {
+          /* 忽略 */
+        }
+      },
+      isPaused: () => v.paused,
+    });
+  };
+
+  // —— 平台集（iframe）的时长探测 ——
+  // iframe 同源策略拿不到对方播放器状态，时长与 ended 都缺失，后果是「进度条一直 0、跳不了、不会连播」。
+  // 做法：在隐藏的 <video> 里用 hls.js 把同一份 tyjxbox 地址再解析一次，只读 duration。
+  // tyjxbox 页面自己解析成功后优先用真实媒体地址续播；解析不出来就退到上方 iframe，由对方播放器兜底。
+  useEffect(() => {
+    const video = iframeVideoRef.current;
+    if (!video) return;
+    if (!iframeSrc) {
+      iframeDetachRef.current?.();
+      iframeDetachRef.current = null;
+      return;
+    }
+    iframeDetachRef.current?.();
+    iframeMediaUrlRef.current = null;
+    // 换集/换平台时先退回「未接管」，否则新一集会被上一集的接管状态直接带进播放器分支
+    setIframeTakeover(false);
+    let alive = true;
+    video.muted = true;
+    video.volume = 0;
+    video.setAttribute('playsinline', '');
+
+    // HLS 侧：拿到 duration 立即回填，然后断开解码省资源
+    const hls = new Hls({
+      debug: false,
+      enableWorker: true,
+      maxBufferLength: 4,
+      maxBufferSize: 4 * 1000 * 1000,
+      manifestLoadingMaxRetry: 3,
+      fragLoadingMaxRetry: 2,
+      autoStartLoad: true,
+    });
+    let reported = 0;
+    const pushDuration = (mediaUrl?: string) => {
+      const d = Number(video.duration);
+      if (Number.isFinite(d) && d > 0 && Math.abs(d - reported) > 0.5) {
+        reported = d;
+        noteIframeDuration(d, mediaUrl);
+      }
+    };
+    // 我们自己解析出来了：说明这份地址我们能直接放，不再依赖对方页面。
+    // 接管后走播放器常规链路（进度/倍速/跳过片尾/连播全部恢复），代价是失去对方播放器的
+    // 画质切换按钮——但同一份清单里本来就只有解析服务给的那一档，切不切都一样。
+    const takeOver = () => {
+      if (!alive) return;
+      setIframeTakeover(true);
+      hls.destroy();
+    };
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      // 分辨率与时长都拿得到才算真解析成功；只读清单时不下载分片
+      const levels = hls.levels?.length ?? 0;
+      hls.stopLoad();
+      pushDuration(iframeSrc);
+      if (levels > 0) takeOver();
+    });
+    hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+      // 让媒体元素自己去拉一次清单：hls.js 在 MANIFEST_PARSED 时 video.duration 可能仍未就绪
+      pushDuration(iframeSrc);
+    });
+    if (Hls.isSupported()) hls.attachMedia(video);
+    hls.loadSource(iframeSrc);
+
+    // URL 侧：tyjxbox 在解析成功时会把地址同步到 location，部分场景下会直接给出 m3u8。
+    // 这里只做「能读到就直接用」的尝试，读不到（跨域/未变化）就静默放弃。
+    let poll = 0;
+    const timer = window.setInterval(() => {
+      if (++poll > 80) {
+        window.clearInterval(timer);
+        return;
+      }
+      pushDuration(iframeSrc);
+    }, 250);
+
+    iframeDetachRef.current = () => {
+      alive = false;
+      window.clearInterval(timer);
+      hls.destroy();
+      video.removeAttribute('src');
+    };
+    return () => {
+      if (iframeDetachRef.current) {
+        iframeDetachRef.current();
+        iframeDetachRef.current = null;
+      } else {
+        window.clearInterval(timer);
+        hls.destroy();
+      }
+      void alive;
+    };
+  }, [iframeSrc]);
+
   // —— 广告过滤开关变化：重建 HLS loader（无需重建整个播放器） ——
   const firstAdFilterRef = useRef(true);
   useEffect(() => {
@@ -1230,7 +1365,9 @@ export function PlayerShell({
       {/* 画面外环境辉光：颜色由 JS 按画面主色写入 --cinema-glow */}
       <div ref={ambientRef} className="cinema-ambient" aria-hidden="true" />
       <div className="cinema-frame absolute inset-0">
-      {iframeSrc ? (
+      {/* 我们自己能解析出来时就接管播放（iframeTakeover），此时 iframe 整体撤掉，
+          <video> 由 ArtPlayer 接管，进度/倍速/连播全部恢复常规行为。 */}
+      {iframeSrc && !iframeTakeover ? (
         /* 平台页 iframe 播放：小北 main 源的官方平台集（见上方注释）。
            allow/crossorigin 缺省——对方页面自带解析逻辑，不注入任何脚本。 */
         <iframe
@@ -1244,7 +1381,34 @@ export function PlayerShell({
           referrerPolicy="origin"
           title={title}
         />
-      ) : (
+      ) : null}
+      {/* 探测用的媒体元素：iframe 模式下隐藏（只读时长）；接管后原地变成真正的画面层。
+          不重建节点——重建会把已经解析好的 hls.js 实例和播放位置一起丢掉。 */}
+      {iframeSrc ? (
+        <video
+          ref={iframeVideoRef}
+          className={
+            iframeTakeover
+              ? 'w-full h-full object-contain bg-black'
+              : 'absolute w-px h-px opacity-0 pointer-events-none'
+          }
+          aria-hidden={iframeTakeover ? undefined : true}
+          playsInline
+          muted={!iframeTakeover}
+          preload="auto"
+        />
+      ) : null}
+      {/* iframe 里播完不会给我们 ended，连播只能手动触发，所以在画面上常驻一个「下一集」 */}
+      {iframeSrc && !iframeTakeover && propsRef.current.hasNextEpisode && (
+        <button
+          type="button"
+          className="absolute bottom-3 right-3 z-10 rounded-full bg-black/70 px-3 py-1.5 text-xs text-white transition-colors hover:bg-black/90"
+          onClick={() => propsRef.current.onNextEpisode?.()}
+        >
+          下一集 ›
+        </button>
+      )}
+      {(!iframeSrc || iframeTakeover) && (
         <>
       <div ref={containerRef} className="w-full h-full" style={{ WebkitTouchCallout: 'none' }} />
       {showPoster && !error && !iframeSrc && (

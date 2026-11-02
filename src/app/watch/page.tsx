@@ -206,6 +206,18 @@ function WatchContent() {
     }
   }, []);
 
+  // —— 平台集（iframe）：对方播放器不对外报进度，进度条会一直停在 0 ——
+  // 这里按「真的在播就往前走」补一个估算时钟：若有时长，到点自动触发连播；
+  // 界面上的进度仍以真实时长为准，估算只影响「播完没有」这一判断。
+  const isIframeEpisode = /^https:\/\/tyjxbox\.bfmzdx\.cn\/\?url=v2\./.test(currentUrl || '');
+  // 探测到的时长存在这里：playerApiRef 是 ref，时长变化不会触发重渲染，必须另存 state
+  const [episodeDuration, setEpisodeDuration] = useState(0);
+  useEffect(() => {
+    setEpisodeDuration(0);
+  }, [currentIndex, currentUrl]);
+  const episodeDurationRef = useRef(0);
+  episodeDurationRef.current = episodeDuration;
+
   // 跳过片段按剧名记忆：换集不变，换源到同名资源也能命中。
   // 标题缺失（直连链接）时退回 source:vodId，至少保证本源本片可用。
   const skipMarkFallback = `${sourceKey}:${vodId || currentUrl}`;
@@ -275,6 +287,25 @@ function WatchContent() {
 
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转
   const autoNextTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // goEpisode 是 useCallback，这里用 ref 拿最新引用，避免把整组参数写进 effect 依赖
+  const goEpisodeRef = useRef(goEpisode);
+  goEpisodeRef.current = goEpisode;
+
+  // 平台集：对方播放器不给 ended，用「已知时长 + 计时」判断播完并自动接下一集
+  useEffect(() => {
+    if (!isIframeEpisode) return;
+    if (!(episodeDuration > 0)) return;
+    if (!store.autoplayNext) return;
+    if (currentIndex >= episodes.length - 1) return;
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      const elapsed = (Date.now() - startedAt) / 1000;
+      if (elapsed < episodeDuration) return;
+      window.clearInterval(timer);
+      goEpisodeRef.current(currentIndex + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isIframeEpisode, episodeDuration, store.autoplayNext, currentIndex, episodes.length]);
   useEffect(() => () => {
     if (autoNextTimer.current) clearTimeout(autoNextTimer.current);
   }, []);
@@ -429,6 +460,8 @@ function WatchContent() {
                   onPendingStart={setPendingStart}
                   onPlayerApi={(api) => {
                     playerApiRef.current = api;
+                    // 平台集只给时长不给位置：把它单独记下来驱动「播完就切下一集」
+                    setEpisodeDuration(api?.getDuration() ?? 0);
                     const v = document.querySelector('video');
                     partyVideoRef.current = v instanceof HTMLVideoElement ? v : null;
                     setEnhanceVideo(v instanceof HTMLVideoElement ? v : null);
