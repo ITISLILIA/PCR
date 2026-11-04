@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { useQueryClient } from '@tanstack/react-query';
 import { api, onUnauthorized, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
+import { isShell } from '@/lib/shell-bridge';
 import type { AuthStatusResponse } from '@/lib/types';
 import { useToast } from './toast';
 
@@ -113,6 +114,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 补拉预置数据失败不影响登录后的正常使用
     }
   }, [toast, queryClient]);
+
+  /**
+   * 壳内（Android/TV/桌面）自动登录：包装层已经用内置密码换过会话，这里不再拦一道登录框。
+   *
+   * 为什么需要：App 启动时由原生/Electron 调 /api/auth 自动登录，但网页这边的
+   * AuthProvider 仍按"未验证"处理，于是先弹一次登录框（无触摸的远程测试机上
+   * 直接卡死在这里）。壳内页面本来就只能从本机服务加载，不存在"外人访问"，
+   * 免掉这层不影响安全性；预置订阅同步同样补跑一次。
+   */
+  useEffect(() => {
+    if (checked && !verified && !setupRequired && isShell()) {
+      setVerified(true);
+      setModalOpen(false);
+      void applyEnvPresets(
+        queryClient.getQueryData<AuthStatusResponse>(STATUS_QUERY_KEY) ?? ({ verified: true } as AuthStatusResponse),
+        { verified: true }
+      ).catch(() => {});
+    }
+  }, [checked, verified, setupRequired, queryClient]);
 
   return (
     <AuthContext.Provider value={{ checked, verified, setupRequired, version, openLogin, logout }}>

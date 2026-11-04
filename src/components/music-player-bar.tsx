@@ -365,6 +365,37 @@ export function MusicPlayerBar() {
    * 现在 Web <audio> 只作为"时间轴驱动"（静音），声音全部由原生出，
    * 原生通过 media-state 回传 position/duration 供 UI 使用。
    */
+  /**
+   * 远程调试钩子：把当前播放状态和"按下播放"的能力挂到 window。
+   *
+   * 音乐的问题只在真的播起来时暴露，而远程测试机上没人能点歌。
+   * 自检脚本据此读播放头、触发一次与用户点播放完全相同的下发。
+   * 只在壳内挂载，不影响普通网页。
+   */
+  useEffect(() => {
+    if (!isShell()) return;
+    const w = window as unknown as Record<string, unknown>;
+    w.__pcrMusicState = () => {
+      const s = useMusicPlayer.getState();
+      return {
+        currentTime: s.currentTime,
+        duration: s.duration,
+        playing: s.playing,
+        buffering: s.buffering,
+        track: s.track?.name ?? null,
+      };
+    };
+    w.__pcrDiag = { log: diag };
+    const onAuto = (e: Event) => {
+      const d = (e as CustomEvent).detail as { url?: string } | undefined;
+      if (!d?.url) return;
+      useMusicPlayer.setState({ src: d.url, wanting: true, playing: false, buffering: true });
+      diag('info', 'music', '自检触发播放', { src: String(d.url).slice(0, 40) });
+    };
+    window.addEventListener('pcr-autotest-play', onAuto);
+    return () => window.removeEventListener('pcr-autotest-play', onAuto);
+  }, []);
+
   useEffect(() => {
     if (!nativeMedia || !src || !track) return;
     /**

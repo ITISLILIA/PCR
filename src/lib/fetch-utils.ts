@@ -81,8 +81,48 @@ export async function fetchWithSafeRedirects(
   throw new Error('重定向次数过多');
 }
 
+/**
+ * 安卓壳内嵌 node 出站诊断钩子。
+ *
+ * MuMu（Android 17 x86_64）实测：libnode 发出的 TCP 连接全部停在 SYN_SENT，
+ * 而同一台设备 shell 的 busybox wget/nc 访问同一 IP 完全正常。为了判断这是
+ * 「libnode 网络实现」问题还是「宿主网络策略」问题，设置环境变量
+ * PCR_NET_TRACE=1 后，每次上游请求的 host+path / 结果 / 耗时都会打到
+ * stdout（安卓壳已把 stdout 重定向到 logcat）。不记录查询串。
+ */
+
+function pcrNetTrace(line: string) {
+  if (process.env.PCR_NET_TRACE !== '1') return;
+  try {
+    console.log('[PCR-NET] ' + line);
+  } catch {
+    /* ignore */
+  }
+}
+
+function pcrHostOf(url: string) {
+  try {
+    const u = new URL(url);
+    return u.protocol + '//' + u.host + u.pathname;
+  } catch {
+    return String(url).slice(0, 80);
+  }
+}
+
 export async function fetchUpstream(url: string, options: FetchOptions = {}): Promise<Response> {
-  return (await fetchUpstreamWithMeta(url, options)).res;
+  const started = Date.now();
+  const label = pcrHostOf(url);
+  pcrNetTrace('start ' + label);
+  try {
+    const res = (await fetchUpstreamWithMeta(url, options)).res;
+    pcrNetTrace('ok ' + label + ' status=' + res.status + ' ms=' + (Date.now() - started));
+    return res;
+  } catch (err) {
+    pcrNetTrace(
+      'fail ' + label + ' ms=' + (Date.now() - started) + ' err=' + String((err as Error)?.message ?? err).slice(0, 120)
+    );
+    throw err;
+  }
 }
 
 /** 同 fetchUpstream，额外返回重定向后的最终 URL */

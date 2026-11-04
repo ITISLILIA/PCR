@@ -13,6 +13,8 @@ import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
 import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { useToast } from '@/components/toast';
+import { diag } from '@/lib/diag-log';
+import { isShell } from '@/lib/shell-bridge';
 import { EmptyState } from '@/components/states';
 import { Icon } from '@/components/icon';
 import { SiteFooter } from '@/components/site-footer';
@@ -37,6 +39,18 @@ function HomeContent() {
   const router = useRouter();
   const { toast } = useToast();
   const urlQuery = searchParams.get('s') || '';
+  /**
+   * 只给壳内自检用：首页也要能打诊断日志。
+   *
+   * 诊断日志面板挂在设置页，音乐钩子挂在听歌页——自检脚本在首页上既没有日志出口
+   * 也没有播放状态可读，出了问题完全静默（远程调试时就吃过这个亏）。
+   * 这里只在壳内补一个最小出口，普通浏览器不受影响。
+   */
+  useEffect(() => {
+    if (!isShell()) return;
+    const w = window as unknown as Record<string, unknown>;
+    if (!w.__pcrDiag) w.__pcrDiag = { log: diag };
+  }, []);
   // 精确订阅所需字段（对齐 live 页的做法）：搜索流式期间逐源写健康度、
   // 打开设置抽屉/历史面板等无关 store 变化，都不应触发首页整树重渲染
   const customAPIs = useAppStore((s) => s.customAPIs);
@@ -115,6 +129,24 @@ function HomeContent() {
     // 5 分钟内从播放页返回时直接使用缓存，不重新搜索（服务端另有 60s 结果缓存兜底）
     staleTime: 300_000,
   });
+
+  /**
+   * 远程自检入口：?autotest=<关键词> 时自动搜一次并打开第一个结果。
+   *
+   * 小北源的解析链路只能在中国大陆出口复现，而测试机上没人能打字。
+   * 这里用与用户输入完全相同的搜索流，把"搜索 → 详情 → 取集"整条链路跑通，
+   * 详情阶段的服务端诊断（diagnostics）会写进诊断日志。
+   */
+  const autoTest = searchParams.get('autotest') || '';
+  const autoTestedRef = useRef(false);
+  useEffect(() => {
+    if (!autoTest || autoTestedRef.current || !searchQuery.data) return;
+    const first = searchQuery.data.list?.[0];
+    if (!first) return;
+    autoTestedRef.current = true;
+    diag('info', 'search', '自检打开详情', { title: first.name, source: first.sourceKey });
+    setDetailItem(first);
+  }, [autoTest, searchQuery.data]);
 
   // 最近搜索改为搜索框下拉（聚焦展开、按输入过滤），不再常驻首屏
   const searchHistory = useSearchHistory(input);
