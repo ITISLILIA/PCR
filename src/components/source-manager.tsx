@@ -572,6 +572,25 @@ function PlaybackPanel() {
     <section>
       <SectionTitle title="播放与过滤" />
       <div className="space-y-3">
+        <SelectRow
+          label="音乐音质"
+          value={String(store.musicBitrate)}
+          onChange={(v) =>
+            store.updateSettings({ musicBitrate: (Number(v) === 320 ? 320 : Number(v) === 192 ? 192 : 128) as 128 | 192 | 320 })
+          }
+          options={[
+            { value: '128', label: '省流 128k' },
+            { value: '192', label: '标准 192k' },
+            { value: '320', label: '高 320k' },
+          ]}
+          description={
+            store.musicBitrate === 128
+              ? '默认。约每小时 55 MB，适合移动网络长时间听'
+              : store.musicBitrate === 192
+                ? '约每小时 85 MB，音质与流量折中'
+                : '约每小时 140 MB；只在 Wi-Fi 或想听细节时选。上游最高就 320k，没有真无损'
+          }
+        />
         <ToggleRow
           label="广告切片过滤"
           description="剔除播放列表中的广告分片段落（按分片 URL 特征、片头插入与长片间超短中插识别，不动 DISCONTINUITY 时间轴）"

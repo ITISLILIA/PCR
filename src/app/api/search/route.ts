@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
-import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
+import { cmsRequestHeaders, filterRelevantResults, filterResultsForContent, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { runSearchBatch } from '@/lib/source/flymusics-search';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
@@ -242,7 +242,9 @@ function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAd
     return true;
   });
 
-  list = filterAdultResults(list, filterAdult);
+  // 内容过滤是固定行为：不再跟随用户开关（客户端也已无法关闭），分类名与片名双重命中
+  list = filterResultsForContent(list, true);
+  void filterAdult;
   // 部分源站做分词/OR 模糊搜索（搜「摔跤吧！爸爸」返回一堆「爸爸XXX」），按关键词过滤
   list = filterRelevantResults(list, wd);
 
@@ -289,7 +291,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: '请至少选择一个点播源' }, { status: 400 });
   }
   const sources = body.sources.slice(0, 50);
-  const filterAdult = body.filterAdult !== false;
+  /**
+   * 内容过滤是固定策略：无论客户端传什么（包括 filterAdult:false）都过滤。
+   * 保留读取只是为了维持缓存键的形状，避免老客户端请求串味。
+   */
+  const filterAdult = true;
 
   const cacheKey = searchCacheKey(wd, sources, filterAdult);
   const cached = getCache<SearchResponse>(cacheKey);

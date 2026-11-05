@@ -54,6 +54,12 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             >
               <div ref={searchHistory.containerRef} className="relative">
                 <input
+                  /*
+                   * 电视遥控：输入框本身可被焦点环选中，按下 OK 键才真正弹软键盘。
+                   * 默认的 Tab 序列里 input 就是可聚焦的，但 TV 焦点层按几何导航时
+                   * 会被 form 的 flex 布局挤到导航之后；显式 tabIndex 让它稳定进列表。
+                   */
+                  tabIndex={0}
                   className={cn(
                     'input w-full h-9',
                     // 展开时：上圆角与外框沿用聚焦样式，底边改为内部分隔线，与下拉拼成同一面板
@@ -84,6 +90,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                   <SearchHistoryDropdown
                     id="header-search-history"
                     matches={searchHistory.matches}
+                    suggestItems={searchHistory.suggestItems}
                     activeIndex={searchHistory.activeIndex}
                     onPick={pickHistory}
                     onRemove={searchHistory.remove}

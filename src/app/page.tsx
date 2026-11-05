@@ -247,6 +247,8 @@ function HomeContent() {
               >
                 <input
                   ref={inputRef}
+                  /* 电视遥控：几何导航能停在搜索框上，按 OK 弹软键盘 */
+                  tabIndex={0}
                   className="flex-1 min-w-0 pr-2 bg-transparent text-sm text-content placeholder:text-faint focus:outline-none"
                   placeholder="输入影片名称..."
                   value={input}
@@ -271,6 +273,7 @@ function HomeContent() {
                 {input && (
                   <button
                     type="button"
+                    data-tv-focusable
                     className="shrink-0 self-center mr-1 p-1.5 rounded-full text-faint hover:text-content hover:bg-hover transition-colors"
                     onClick={() => {
                       setInput('');
@@ -286,6 +289,7 @@ function HomeContent() {
                     跟着容器一起改直角；按压改用亮度反馈（缩放会让贴合边缘露出缝隙） */}
                 <button
                   type="submit"
+                  data-tv-focusable
                   className={cn(
                     'btn-primary shrink-0 px-4 font-medium transition-[background-color,filter] active:brightness-90',
                     '!rounded-l-none',
@@ -303,6 +307,7 @@ function HomeContent() {
               <SearchHistoryDropdown
                 id="home-search-history"
                 matches={searchHistory.matches}
+                suggestItems={searchHistory.suggestItems}
                 activeIndex={searchHistory.activeIndex}
                 onPick={pickHistory}
                 onRemove={searchHistory.remove}
@@ -375,6 +380,7 @@ function HomeContent() {
                 {groups.length > visibleCount && (
                   <div className="flex justify-center mt-4">
                     <button
+                      data-tv-focusable
                       className="btn-ghost btn-sm"
                       onClick={() => setVisibleCount((v) => v + RESULT_PAGE_SIZE)}
                     >

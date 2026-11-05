@@ -28,7 +28,9 @@ export type ShellMessageType =
   | 'haptic'
   | 'set-fullscreen'
   /** 仅 TV：确认已消费某条 tv-back（payload = { id }），壳据此取消 300ms 后的默认返回 */
-  | 'tv-back-ack';
+  | 'tv-back-ack'
+  /** 仅桌面壳：界面缩放，payload = { action: 'in' | 'out' | 'reset' } */
+  | 'ui-zoom';
 
 export type ShellInboundType = 'shell-response' | 'media-state' | 'tv-back' | 'app-visibility';
 
@@ -75,6 +77,8 @@ export const SHELL_MESSAGE_TYPES: readonly ShellMessageType[] = [
   'haptic',
   'set-fullscreen',
   'tv-back-ack',
+  // 桌面壳界面缩放：preload 直接发，壳侧改 zoomFactor 并写回 settings
+  'ui-zoom',
 ];
 
 /** 兼容既有命名（部分页面/文档写作 SHELL_TYPES） */
@@ -365,13 +369,20 @@ export function shellMediaSeek(positionSeconds: number, uri?: string): void {
  * 播完就没有下一项，原生停在 IDLE，表现为「不会自动连播」（用户实测）。
  * 整队列下发后由 ExoPlayer 自己顺着播，后台/息屏也不受影响。
  */
-export function shellMediaQueue(items: { uri: string; title?: string; artist?: string }[], index = 0): void {
+export function shellMediaQueue(
+  items: { uri: string; title?: string; artist?: string; album?: string; artwork?: string }[],
+  index = 0,
+): void {
   const clean = items.filter((it) => it?.uri);
   if (clean.length === 0) return;
+  // 每首都带上专辑与封面：原生切到下一首时用它填 MediaMetadata，
+  // 通知栏 / 锁屏 / 车机 / 原子随身听才不会在自动连播后丢图丢专辑。
   sendToShell('media-queue', {
     uris: clean.map((it) => it.uri),
     titles: clean.map((it) => it.title ?? ''),
-    artists: clean.map((it) => (it.artist ?? '')),
+    artists: clean.map((it) => it.artist ?? ''),
+    albums: clean.map((it) => it.album ?? ''),
+    artworks: clean.map((it) => it.artwork ?? ''),
     index: Math.max(0, Math.min(index, clean.length - 1)),
   });
 }

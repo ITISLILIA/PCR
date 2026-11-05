@@ -16,7 +16,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { cn, formatTime } from '@/lib/utils';
 import { musicApi, trackCoverUrl, coverProxyUrl, MusicApiError } from '@/lib/music/api-client';
+import { artworkEntries, nowPlayingMeta as normalizeNowPlaying } from '@/lib/music/now-playing-meta';
 import { useMusicPlayer } from '@/lib/music/player-store';
+import { useAppStore } from '@/lib/store';
 import type { MusicTrack } from '@/lib/types';
 import { musicSnapshotOf, saveNowPlayingSnapshot } from '@/lib/music/now-playing';
 import {
@@ -32,9 +34,9 @@ import {
   MAX_REFRESH_RETRY,
   SINGLE_LOOP_GAP_MS,
 } from '@/lib/music/player-core';
-import { hasNativeMedia, isShell, shellMediaPause, shellMediaPlay, shellMediaQueue, shellMediaSeek, shellMediaStop, shellKeepAwake, onMediaState } from '@/lib/shell-bridge';
+import { hasNativeMedia, isShell, shellMediaPause, shellMediaPlay, shellMediaQueue, shellMediaSeek, shellMediaStop, shellMediaMeta, shellKeepAwake, onMediaState } from '@/lib/shell-bridge';
 import { diag } from '@/lib/diag-log';
-import { nativeDurationSeconds, nativePositionSeconds } from '@/lib/music/media-units';
+import { musicBitrateOf, nativeDurationSeconds, nativePositionSeconds } from '@/lib/music/media-units';
 import { SmartImage } from './smart-image';
 import { useToast } from './toast';
 import {
@@ -219,6 +221,8 @@ export function MusicPlayerBar() {
   const requestedKeyRef = useRef('');
 
   const { track, src, playing, wanting, buffering, currentTime, duration, volume, muted, rate, mode, refresh, error } = state;
+  /** 音质档位（设置页与播放条共用同一个持久化值） */
+  const musicBitrate = useAppStore((s) => s.musicBitrate);
 
   // 设备形态：粗指针（手机/平板）与 TV 大屏
   useEffect(() => {
@@ -242,7 +246,7 @@ export function MusicPlayerBar() {
       requestedKeyRef.current = key;
       useMusicPlayer.setState({ buffering: true, error: null });
       try {
-        const data = await musicApi.url(target, 320);
+        const data = await musicApi.url(target, musicBitrateOf());
         // 取链期间用户已经切歌：丢弃这次结果
         if (requestedKeyRef.current !== key) return;
         if (!data.url) {
@@ -309,7 +313,7 @@ export function MusicPlayerBar() {
       let cur = audioRef.current?.src || st.src || '';
       if (!cur) {
         try {
-          const d = await musicApi.url(st.queue[st.index].track, 320);
+          const d = await musicApi.url(st.queue[st.index].track, musicBitrateOf());
           if (queueSeqRef.current !== seq) return;
           cur = d.url || '';
         } catch {
@@ -322,7 +326,7 @@ export function MusicPlayerBar() {
         for (let i = st.index + 1; i < st.queue.length && prefetched < PREFETCH_AHEAD; i++) {
           prefetched++;
           try {
-            const d = await musicApi.url(st.queue[i].track, 320);
+            const d = await musicApi.url(st.queue[i].track, musicBitrateOf());
             if (d.url) uris[i] = d.url;
           } catch {
             /* 这一首取不到就跳过，原生播到它之前会停，UI 侧仍可手动切歌 */
@@ -334,10 +338,22 @@ export function MusicPlayerBar() {
       // 只把「连续可播」的一段交给原生：中间有空洞会让整段播放在第 N 首断掉
       let end = st.index;
       while (end + 1 < uris.length && uris[end + 1]) end++;
-      const items: { uri: string; title: string; artist: string }[] = [];
+      /**
+       * 每首都按「正在播放」规范清洗后下发：单行标题、歌手用「, 」连接、
+       * 专辑与封面逐首带上。原生自动连播切歌时直接用这份元数据填 MediaMetadata，
+       * 通知栏 / 锁屏 / 车机 / 原子随身听在连播后也不会丢专辑名和封面。
+       */
+      const items: { uri: string; title: string; artist: string; album: string; artwork?: string }[] = [];
       for (let i = st.index; i <= end; i++) {
         const q = st.queue[i];
-        items.push({ uri: uris[i], title: q.track.name, artist: q.track.artist.join(' / ') });
+        const meta = normalizeNowPlaying(q.track);
+        items.push({
+          uri: uris[i],
+          title: meta.title,
+          artist: meta.artist,
+          album: meta.album,
+          artwork: coverProxyUrl(trackCoverUrl(q.track)) || undefined,
+        });
       }
       nativeSegBaseRef.current = st.index;
       nativeQueueLiveRef.current = true;
@@ -354,6 +370,23 @@ export function MusicPlayerBar() {
      */
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.queue.length, state.index, state.queue[state.index]?.key, src, nativeMedia]);
+
+  /**
+   * 流式播放（边下边播）。
+   *
+   * 主流播放器不会「整首下载完再放」：音频走渐进式下载，浏览器拿到头部
+   * metadata 就能起播，剩余部分在后台继续拉，拖进度条时用 Range 请求补。
+   * 这里显式把 preload 设成 auto（部分壳默认 metadata）并保证 crossOrigin
+   * 与直链模式一致，避免 CDN 侧返回 206 被拒。
+   *
+   * 真正决定「快」的是服务端：/api/music/url 只做 Range: bytes=0-0 探测
+   * （拿到首个字节即返回，不等整文件），直链再带 7 分钟缓存。
+   */
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.preload = 'auto';
+  }, [src]);
 
   // —— 播放 / 暂停（由用户意图驱动） ——
   useEffect(() => {
@@ -628,27 +661,47 @@ export function MusicPlayerBar() {
     saveNowPlayingSnapshot(musicSnapshotOf(track));
   }, [track]);
 
-  // MediaSession：锁屏 / 耳机线控 / 通知栏
+  /**
+   * MediaSession：锁屏 / 耳机线控 / 通知栏 / 车机 / 第三方「正在播放」读取器
+   * （安卓上原子随身听、系统音乐控制中心都走这里）。
+   *
+   * 元数据必须按 W3C Media Session 规范给：单行纯文本、歌手用「, 」分隔、
+   * artwork 的 sizes 必须是真实尺寸。以前写死 300x300 + 「/」分隔，部分系统会
+   * 显示成一长串或被判成非法而整块丢弃 —— 统一走 normalizeNowPlaying。
+   * 同时把这套规范元数据下发给桌面壳（Windows 任务栏 / macOS 正在播放），
+   * 让全端显示一致。
+   */
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-    const ms = navigator.mediaSession;
-    if (!track) {
-      ms.metadata = null;
-      return;
+    const meta = normalizeNowPlaying(track);
+    const art = artworkEntries(coverProxyUrl(trackCoverUrl(track)) || state.cover);
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      const ms = navigator.mediaSession;
+      if (!track) {
+        ms.metadata = null;
+      } else {
+        try {
+          ms.metadata = new MediaMetadata({
+            title: meta.title,
+            artist: meta.artist,
+            album: meta.album,
+            artwork: art,
+          });
+        } catch {
+          /* 老浏览器忽略 */
+        }
+      }
+      ms.playbackState = playing ? 'playing' : 'paused';
     }
-    const artworkUrl = coverProxyUrl(trackCoverUrl(track));
-    try {
-      ms.metadata = new MediaMetadata({
-        title: track.name,
-        artist: track.artist.join(' / '),
-        album: track.album,
-        artwork: artworkUrl ? [{ src: artworkUrl, sizes: '300x300', type: 'image/jpeg' }] : [],
+    // 桌面壳：任务栏缩略图/悬停卡片与系统「正在播放」
+    if (isShell() && track) {
+      shellMediaMeta({
+        title: meta.title,
+        artist: meta.artist,
+        album: meta.album,
+        artwork: art[0]?.src,
       });
-    } catch {
-      /* 老浏览器忽略 */
     }
-    ms.playbackState = playing ? 'playing' : 'paused';
-  }, [track, playing]);
+  }, [track, playing, state.cover]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -724,7 +777,7 @@ export function MusicPlayerBar() {
       requestedKeyRef.current = key;
       try {
         // 加时间戳参数，绕开浏览器对同一直链的失败缓存
-        const data = await musicApi.url(target, 320);
+        const data = await musicApi.url(target, musicBitrateOf());
         if (requestedKeyRef.current !== key) return;
         if (!data.url) {
           const { state: s2 } = beginRefresh(useMusicPlayer.getState().refresh);
@@ -1133,6 +1186,27 @@ export function MusicPlayerBar() {
                   {r}x
                 </option>
               ))}
+            </select>
+            {/*
+              音质快切：切档后立刻用新码率重取当前曲的直链并从当前播放位置续播，
+              不必等这首放完。默认省流 128k —— 320k 一首约 9 MB，移动网络下
+              整张专辑就是一百多兆（用户实测「每次都最高太费流量」）。
+            */}
+            <select
+              value={String(musicBitrate)}
+              aria-label="音质"
+              title="音质：码率越高越费流量，切档立即生效"
+              data-tv-focusable
+              className="bg-chip border border-line rounded-md text-xs px-1.5 py-1 text-muted"
+              onChange={(e) => {
+                const next = Number(e.target.value) === 320 ? 320 : Number(e.target.value) === 192 ? 192 : 128;
+                useAppStore.getState().updateSettings({ musicBitrate: next as 128 | 192 | 320 });
+                void refreshUrlAndResume(useMusicPlayer.getState().currentTime);
+              }}
+            >
+              <option value="128">128k</option>
+              <option value="192">192k</option>
+              <option value="320">320k</option>
             </select>
           </div>
 

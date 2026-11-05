@@ -425,6 +425,7 @@ function LiveContent() {
                     </svg>
                   </button>
                   <button
+                    data-tv-focusable
                     className="rounded-md p-2 text-muted hover:text-accent hover:bg-hover transition-colors"
                     aria-label="上一台"
                     title="上一台（↑）"
@@ -440,6 +441,7 @@ function LiveContent() {
                     </svg>
                   </button>
                   <button
+                    data-tv-focusable
                     className="rounded-md p-2 text-muted hover:text-accent hover:bg-hover transition-colors"
                     aria-label="下一台"
                     title="下一台（↓）"
@@ -455,6 +457,7 @@ function LiveContent() {
                     </svg>
                   </button>
                   <button
+                    data-tv-focusable
                     className={cn(
                       'rounded-md p-2 transition-colors',
                       isFavorite ? 'text-warning' : 'text-muted hover:text-warning hover:bg-hover'
@@ -478,6 +481,7 @@ function LiveContent() {
                     </svg>
                   </button>
                   <button
+                    data-tv-focusable
                     className="rounded-md p-2 text-muted hover:text-accent hover:bg-hover transition-colors"
                     aria-label="复制播放地址"
                     title="复制播放地址"
@@ -521,6 +525,7 @@ function LiveContent() {
                     return (
                       <button
                         key={cand.url}
+                        data-tv-focusable
                         onClick={() => selectChannel({ ...currentChannel!, url: cand.url, sourceUrl: cand.sourceUrl })}
                         className={cn(
                           'px-2.5 py-1 rounded-md text-xs border transition-colors',
@@ -610,6 +615,7 @@ function LiveContent() {
         {/* 移动端呼出频道列表的悬浮按钮 */}
         {!listOpen && (channels.length > 0 || cctvQuery.isLoading) && (
           <button
+            data-tv-focusable
             className="fixed bottom-4 right-4 z-30 flex items-center gap-1.5 rounded-full bg-accent px-4 py-2.5 text-sm text-on-accent shadow-lg lg:hidden"
             onClick={() => setListOpen(true)}
           >

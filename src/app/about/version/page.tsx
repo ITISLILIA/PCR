@@ -73,6 +73,7 @@ export default function VersionPage() {
               {lite && '（精简版单独发版，不跟随完整版版本号，可忽略本提示。）'}
             </p>
             <a
+              data-tv-focusable
               href={updateAvailable.downloadUrl}
               target="_blank"
               rel="noopener noreferrer"
@@ -112,6 +113,7 @@ export default function VersionPage() {
             预打包的安卓 / TV / Windows / macOS 安装包也托管在仓库 Releases。
           </p>
           <a
+            data-tv-focusable
             href={GITHUB_URL}
             target="_blank"
             rel="noopener noreferrer"

@@ -38,6 +38,13 @@ export interface AppSettings {
    * 三类都是「标记区间 → 不播」，所以共用同一个开关；是否连播下一集仍由 autoplayNext 决定。
    */
   autoSkipSegments: boolean;
+  /**
+   * 音乐音质档位（kbps）。默认 128 —— 音乐是长期后台播放，320 一首歌约 9 MB，
+   * 蜂窝网络下跑一小时就是几百 MB。想听无损细节的用户可在设置里切到「高」。
+   * 320 是上游能提供的上限（网易云 / 酷我 / 落雪均最高 320k mp3）；
+   * 没有「无损/flac」档：那几家的 flac 接口实际给的仍是 320k mp3，标成无损是骗人的。
+   */
+  musicBitrate: 128 | 192 | 320;
   imageProxyMode: 'direct' | 'proxy' | 'custom';
   /** 用户是否在设置中主动选择过封面图加载方式；为 false 时部署者的 DEFAULT_IMAGE_MODE 默认值可生效 */
   imageProxyModeTouched: boolean;
@@ -344,6 +351,7 @@ export const useAppStore = create<AppState>()(
       recommendSource: 'douban',
       recommendSourceTouched: false,
       autoplayNext: true,
+      musicBitrate: 128,
       skipMarks: {},
       // 自动跳过默认开启，但只有用户真正标记过片段才生效
       autoSkipSegments: true,
@@ -987,6 +995,7 @@ export const useAppStore = create<AppState>()(
         recommendSource: s.recommendSource,
         recommendSourceTouched: s.recommendSourceTouched,
         autoplayNext: s.autoplayNext,
+        musicBitrate: s.musicBitrate,
         skipMarks: s.skipMarks,
         autoSkipSegments: s.autoSkipSegments,
         imageProxyMode: s.imageProxyMode,

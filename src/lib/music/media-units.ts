@@ -1,3 +1,5 @@
+import { useAppStore } from '@/lib/store';
+
 /**
  * 原生播放器回传的单位契约（music media-state）。
  *
@@ -23,4 +25,23 @@ export function nativePositionSeconds(raw: unknown): number | undefined {
 export function nativeDurationSeconds(raw: unknown): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return undefined;
   return raw;
+}
+
+/**
+ * 当前用户选择的音乐音质（kbps）。
+ *
+ * 为什么放在这里而不是参数层层传递：取链点散在播放条/队列预取/直链刷新/跨设备接管
+ * 四处，任何一处漏传就会在用户明确选了「省流」时偷偷拉 320k —— 单曲 ~9 MB，
+ * 蜂窝网络一小时能吃掉几百 MB。统一从设置读，保证所有入口一致。
+ *
+ * 读的是 useAppStore 的快照而不是 hook：这些调用都在异步回调/事件里，
+ * 拿不到 React 上下文，且设置变更后下一条直链立刻生效即可，无需重渲染。
+ */
+export function musicBitrateOf(): 128 | 192 | 320 {
+  try {
+    const v = useAppStore.getState().musicBitrate;
+    return v === 320 || v === 192 ? v : 128;
+  } catch {
+    return 128;
+  }
 }

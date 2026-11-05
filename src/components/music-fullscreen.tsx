@@ -117,6 +117,8 @@ export function MusicFullscreen() {
   const setVolume = useMusicPlayer((s) => s.setVolume);
   const setMuted = useMusicPlayer((s) => s.setMuted);
   const cycleMode = useMusicPlayer((s) => s.cycleMode);
+  /** 舞台档位：标准 / 歌词 / 沉浸（顶栏按钮可切） */
+  const stageMode = useMusicPlayer((s) => s.stageMode);
   const actions = useMusicPlayerActions();
 
   const [lyric, setLyric] = useState<MusicLyric>({});
@@ -467,6 +469,24 @@ export function MusicFullscreen() {
             <p className="truncate text-sm font-medium">{track?.name || '未在播放'}</p>
             <p className="truncate text-xs opacity-60">{track?.artist.join(' / ') || '—'}</p>
           </div>
+          {/*
+            舞台档位切换：标准（封面 + 歌词预览）/ 歌词（大歌词）/ 沉浸（纯视觉）。
+            没有这个入口时，用户进了全屏就再也回不到「只放封面」的视图——
+            早先靠 L 键，但触屏设备没有键盘。
+          */}
+          <button
+            type="button"
+            className="ms-btn"
+            onClick={() => {
+              const st = useMusicPlayer.getState();
+              st.setStageMode(st.stageMode === 'immersive' ? 'lyric' : st.stageMode === 'lyric' ? 'standard' : 'immersive');
+            }}
+            aria-label="切换舞台视图"
+            title="标准 / 歌词 / 沉浸"
+            data-tv-focusable
+          >
+            {stageMode === 'immersive' ? '沉浸' : stageMode === 'lyric' ? '歌词' : '标准'}
+          </button>
           <span className="ms-badge" data-tone={audioReactive ? undefined : 'sim'} title={audioReactive ? '正在使用实时音频分析驱动视觉' : '音源跨域，无法接入实时分析，当前为模拟动态效果'}>
             {audioReactive ? '实时音频分析' : '模拟动态效果'}
           </span>

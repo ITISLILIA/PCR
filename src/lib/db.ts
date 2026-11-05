@@ -40,6 +40,18 @@ export interface SearchHistoryEntry {
   timestamp: number;
 }
 
+/**
+ * 搜索联想缓存：把服务端联想过的片名留在本地，断网/接口抽风时仍能给候选，
+ * 也是首字母搜索在离线状态的唯一数据来源。
+ */
+export interface SuggestCacheEntry {
+  /** 片名（主键） */
+  q: string;
+  cover?: string;
+  typeName?: string;
+  lastAccess: number;
+}
+
 export interface SegmentMetaEntry {
   /** Cache Storage 中的 key（归一化的分片绝对地址，或同源代理地址） */
   key: string;
@@ -82,6 +94,7 @@ export const db = new Dexie('libretv') as Dexie & {
   musicFavorites: EntityTable<MusicFavoriteEntry, 'id'>;
   animeHistory: EntityTable<AnimeHistoryEntry, 'id'>;
   mediaFavorites: EntityTable<MediaFavoriteEntry, 'id'>;
+  suggestCache: EntityTable<SuggestCacheEntry, 'q'>;
 };
 
 db.version(1).stores({
@@ -114,6 +127,11 @@ db.version(4).stores({
 // 只【新增】一张表，其余沿用；升级不动既有数据。
 db.version(5).stores({
   mediaFavorites: 'id, kind, timestamp',
+});
+
+// v6：搜索联想缓存（曾联想过的片名）。只要【新增】一张表，升级不动既有数据。
+db.version(6).stores({
+  suggestCache: 'q, lastAccess',
 });
 
 export const MAX_HISTORY = 100;
@@ -191,6 +209,38 @@ export async function addSearchHistory(text: string): Promise<void> {
   if (count > MAX_SEARCH_HISTORY) {
     const oldest = await db.searchHistory.orderBy('timestamp').limit(count - MAX_SEARCH_HISTORY).toArray();
     await db.searchHistory.bulkDelete(oldest.map((o) => o.text));
+  }
+}
+
+/** 联想缓存上限：只用来兜底，不需要太大 */
+export const MAX_SUGGEST_CACHE = 400;
+
+export async function rememberSuggestions(
+  items: { text: string; cover?: string; typeName?: string }[]
+): Promise<void> {
+  if (items.length === 0) return;
+  const now = Date.now();
+  try {
+    await db.suggestCache.bulkPut(
+      items
+        .filter((i) => i.text)
+        .map((i) => ({ q: i.text.slice(0, 60), cover: i.cover, typeName: i.typeName, lastAccess: now }))
+    );
+    const count = await db.suggestCache.count();
+    if (count > MAX_SUGGEST_CACHE) {
+      const stale = await db.suggestCache.orderBy('lastAccess').limit(count - MAX_SUGGEST_CACHE).toArray();
+      await db.suggestCache.bulkDelete(stale.map((e) => e.q));
+    }
+  } catch {
+    // 缓存失败不影响搜索
+  }
+}
+
+export async function readSuggestions(limit = 500): Promise<SuggestCacheEntry[]> {
+  try {
+    return await db.suggestCache.orderBy('lastAccess').reverse().limit(limit).toArray();
+  } catch {
+    return [];
   }
 }
 

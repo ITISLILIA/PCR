@@ -14,7 +14,15 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const id = (sp.get('id') || '').trim();
   const brRaw = Number(sp.get('br'));
-  const br = brRaw === 192 || brRaw === 128 || brRaw === 320 ? brRaw : 320;
+  /**
+   * 缺省码率取 128 而不是 320。
+   *
+   * 音乐是长期后台播放，320k 一首约 9 MB、一小时约 140 MB；蜂窝网络下用户
+   * 根本没意识到在烧流量（「每次都最高太费流量了」）。现在客户端会显式传
+   * br（设置里可选 128/192/320，默认省流），这里的缺省值只服务于
+   * 直接调 API 的脚本与老版本客户端，同样取省流档。
+   */
+  const br = brRaw === 192 || brRaw === 320 ? brRaw : 128;
   if (!id) {
     return NextResponse.json(
       { sourceKey: 'netease', id: '', br, error: '缺少歌曲 id' },

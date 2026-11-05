@@ -169,6 +169,46 @@ export function filterAdultResults<T extends { typeName?: string }>(items: T[], 
 }
 
 /**
+ * 片名层面的强过滤词表。
+ *
+ * 只放「一望即知」的词：分类名能被 typeName 挡住，但很多采集站把这类内容塞进
+ * 「电影」分类里（片名却一目了然）。用独立词表而不是往 ADULT_KEYWORDS 里塞，
+ * 是因为那张表还兼作「源站是否成人站」的判定，加宽会误伤整站正常源。
+ */
+const ADULT_TITLE_KEYWORDS = [
+  '伦理', '无码', '有码', '里番', '门事件', '偷拍', '自拍',
+  '成人', '色情', '三级片', '情色', '福利视频', '福利片', '裸',
+  '女优', 'AV女', 'onlyfans', 'Porn', 'porn',
+  '约啪', '微密圈', '反差婊', '骚货', '淫', '嫖', '轮奸', '强奸',
+];
+
+/**
+ * 片名是否命中成人词表。
+ *
+ * 比较前会去掉分隔符与空格（normalizeTitle），这样「无-码」「无 码」也能命中。
+ */
+export function isAdultTitle(title: string | undefined): boolean {
+  if (!title) return false;
+  const flat = normalizeTitle(title);
+  if (!flat) return false;
+  return ADULT_TITLE_KEYWORDS.some((k) => title.includes(k) || flat.includes(normalizeTitle(k)));
+}
+
+/**
+ * 搜索结果的内容过滤（分类 + 片名双保险）。
+ *
+ * 注意：调用方必须**始终**调用本函数，enabled 只应来自构建期策略而不是用户开关，
+ * 否则开关一关就跟没过滤一样。
+ */
+export function filterResultsForContent<T extends { typeName?: string; title?: string }>(
+  items: T[],
+  enabled: boolean
+): T[] {
+  if (!enabled) return items;
+  return items.filter((item) => !isAdultContent(item.typeName) && !isAdultTitle(item.title));
+}
+
+/**
  * 归一化标题/关键词：去空白、标点与符号，转小写。
  * 用于跨标点差异匹配（源站存「摔跤吧!爸爸」而用户搜「摔跤吧！爸爸」）。
  *
