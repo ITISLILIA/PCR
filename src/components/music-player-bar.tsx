@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { cn, formatTime } from '@/lib/utils';
 import { musicApi, trackCoverUrl, coverProxyUrl, MusicApiError } from '@/lib/music/api-client';
 import { useMusicPlayer } from '@/lib/music/player-store';
+import type { MusicTrack } from '@/lib/types';
 import { musicSnapshotOf, saveNowPlayingSnapshot } from '@/lib/music/now-playing';
 import {
   beginRefresh,
@@ -33,6 +34,7 @@ import {
 } from '@/lib/music/player-core';
 import { hasNativeMedia, isShell, shellMediaPause, shellMediaPlay, shellMediaQueue, shellMediaSeek, shellMediaStop, shellKeepAwake, onMediaState } from '@/lib/shell-bridge';
 import { diag } from '@/lib/diag-log';
+import { nativeDurationSeconds, nativePositionSeconds } from '@/lib/music/media-units';
 import { SmartImage } from './smart-image';
 import { useToast } from './toast';
 import {
@@ -386,10 +388,37 @@ export function MusicPlayerBar() {
       };
     };
     w.__pcrDiag = { log: diag };
+    /**
+     * 自检入口（仅调试包会派发 pcr-autotest-play）。
+     *
+     * 以前只 setState({src})，而原生下发有两条必经门槛：
+     *   · 单曲 effect：if (!nativeMedia || !src || !track) return;
+     *   · 队列 effect：if (queue.length === 0 || index < 0) return;
+     * 没有 track 和 queue 时两条都不走，表现为「自检触发了但什么都没播」。
+     * 这里补一首占位曲目建好队列，让自检走的是和用户点歌完全相同的路径。
+     */
     const onAuto = (e: Event) => {
-      const d = (e as CustomEvent).detail as { url?: string } | undefined;
+      const d = (e as CustomEvent).detail as { url?: string; id?: string } | undefined;
       if (!d?.url) return;
-      useMusicPlayer.setState({ src: d.url, wanting: true, playing: false, buffering: true });
+      const st0 = useMusicPlayer.getState();
+      const probe: MusicTrack = st0.track ?? {
+        sourceKey: 'netease',
+        id: d.id || '509781655',
+        source: 'netease',
+        name: '自检曲目',
+        artist: [],
+        album: '',
+        duration: st0.duration || 0,
+      };
+      useMusicPlayer.setState({
+        queue: st0.queue.length > 0 ? st0.queue : [{ track: probe, key: 'netease:' + probe.id }],
+        index: st0.index >= 0 ? st0.index : 0,
+        track: probe,
+        src: d.url,
+        wanting: true,
+        playing: false,
+        buffering: true,
+      });
       diag('info', 'music', '自检触发播放', { src: String(d.url).slice(0, 40) });
     };
     window.addEventListener('pcr-autotest-play', onAuto);
@@ -448,9 +477,19 @@ export function MusicPlayerBar() {
        * 位置只在原生真的在播、或明确暂停时才写。
        * 之前的版本只在 playWhenReady 为真时原生才上报进度，缓冲/恢复期间一律静默，
        * web 侧于是既没有进度条走动也没有歌词滚动（用户实测「进度条和歌词不动」）。
+       *
+       * ★ 单位契约（2026-11-05 真机 CDP 实测定位）：
+       *   ShellProtocol.emitMediaState 在 Android 侧已经做过 /1000.0，
+       *   回传给 web 的 position/duration **就是秒**（seek 方向 shellMediaSeek 也是秒）。
+       *   这里曾又除了一次 1000，把 320 秒压成 0.32、111.4 秒压成 0.11，
+       *   表现正是用户反复反馈的「进度条焊死、歌词不动、曲长 0.2」。
+       *   绝不能再除；也不要改用毫秒——全链路统一按秒。
        */
-      if (typeof st.position === 'number' && st.position >= 0) patch.currentTime = st.position / 1000;
-      if (typeof st.duration === 'number' && st.duration > 0) patch.duration = st.duration / 1000;
+      // 换算集中到 media-units（原生回传即秒，绝不能除 1000），改动必须过 media-units.test.ts
+      const posSec = nativePositionSeconds(st.position);
+      if (posSec !== undefined) patch.currentTime = posSec;
+      const durSec = nativeDurationSeconds(st.duration);
+      if (durSec !== undefined) patch.duration = durSec;
       if (st.status === 'playing') { patch.playing = true; patch.buffering = false; }
       else if (st.status === 'paused') {
         /**
