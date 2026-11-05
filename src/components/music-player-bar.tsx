@@ -124,6 +124,8 @@ export function MusicPlayerBar() {
   const resumeAtRef = useRef<number | null>(null);
   /** 原生自动切歌序号：只处理一次，避免同一事件反复改写 store */
   const nativeSeqRef = useRef(0);
+  /** 原生上一次回传的队列下标（-1 = 还没收到过），与 trackSeq 一起作为换歌判据。 */
+  const nativeIdxRef = useRef(-1);
   /** 队列下发序号：异步取链期间用户切歌就作废旧结果 */
   const queueSeqRef = useRef(0);
   /** 这次下发给原生的队列「从第几首开始」（原生回传的 queueIndex 是段内下标） */
@@ -132,6 +134,9 @@ export function MusicPlayerBar() {
   const nativeSrcRef = useRef<string | null>(null);
   /** 原生是否已经在托管队列（托管后单曲下发一律跳过） */
   const nativeQueueLiveRef = useRef(false);
+  /** 心跳日志节流：上次记录的状态与时间（详见 media-state 处理里的注释） */
+  const lastLoggedStatusRef = useRef<string>('');
+  const lastLoggedAtRef = useRef(0);
   const state = useMusicPlayer();
   /**
    * 只有「壳自带的原生播放器」才接管出声与进度。
@@ -292,7 +297,25 @@ export function MusicPlayerBar() {
        * 服务端有 7 分钟直链缓存，同一首歌不会重复请求上游，预取成本很低。
        */
       const uris: string[] = st.queue.map(() => '');
-      const cur = audioRef.current?.src || st.src;
+      /**
+       * 当前曲的直链：优先用 store 里已取到的 src，其次读 <audio> 的 src，
+       * 都没有就**现场取一次**。
+       *
+       * 为什么必须现场取：点歌时 store 先清空 src（playTrack 里 src:null），
+       * 紧接着单曲 effect 才异步取链。若本 effect 这时已经跑了，就会拿到空串，
+       * 而 uris[index] 为空会让下面「连续可播段」的长度算成 0 → 整段队列不下发，
+       * 原生只剩一个 MediaItem，播完就停（自动连播失效的直接原因）。
+       */
+      let cur = audioRef.current?.src || st.src || '';
+      if (!cur) {
+        try {
+          const d = await musicApi.url(st.queue[st.index].track, 320);
+          if (queueSeqRef.current !== seq) return;
+          cur = d.url || '';
+        } catch {
+          /* 取不到就退化成只下发后续预取到的部分 */
+        }
+      }
       if (cur) uris[st.index] = cur;
       if (st.mode !== 'single') {
         let prefetched = 0;
@@ -322,8 +345,15 @@ export function MusicPlayerBar() {
       shellMediaQueue(items, 0);
       diag('info', 'music', '原生队列已下发', { count: items.length, index: st.index });
     })();
-    // 只在队列变化/切歌时下发
-  }, [state.queue.length, state.index, src, nativeMedia]);
+    /**
+     * 触发时机：队列内容变化 / 切歌 / 壳能力变化。
+     *
+     * 为什么依赖里要放「当前曲身份」而不是只看 length+index：同一歌单里换歌时
+     * 长度不变、下标也可能不变（例如重播第 1 首），只靠这两个值 effect 根本不会重跑，
+     * 原生就一直拿着上一次的队列（用户实测：自动连播不生效）。
+     */
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.queue.length, state.index, state.queue[state.index]?.key, src, nativeMedia]);
 
   // —— 播放 / 暂停（由用户意图驱动） ——
   useEffect(() => {
@@ -505,9 +535,19 @@ export function MusicPlayerBar() {
        * 否则 UI 会一直显示上一首，而声音已经换了（「自动连播但对不上歌名」）。
        * seq 变化只处理一次。
        */
-      if (typeof st.trackSeq === 'number' && st.trackSeq !== nativeSeqRef.current) {
-        const first = nativeSeqRef.current === 0;
-        nativeSeqRef.current = st.trackSeq;
+      /**
+       * 换歌判据：trackSeq 变化（原生自己切歌）**或** queueIndex 变化。
+       *
+       * 只看 trackSeq 不够——某些壳（以及 App 从后台恢复）只回传下标不回传计数，
+       * 那时 UI 会一直停在上一首。两个信号任一变化都当作「可能换歌」，
+       * 后面再用 sameTrack 挡掉「同一首重播」的误判。
+       */
+      const seqChanged = typeof st.trackSeq === 'number' && st.trackSeq !== nativeSeqRef.current;
+      const idxChanged = typeof st.queueIndex === 'number' && st.queueIndex !== nativeIdxRef.current;
+      if (seqChanged || idxChanged) {
+        const first = nativeSeqRef.current === 0 && nativeIdxRef.current < 0;
+        if (typeof st.trackSeq === 'number') nativeSeqRef.current = st.trackSeq;
+        if (typeof st.queueIndex === 'number') nativeIdxRef.current = st.queueIndex;
         /**
          * 原生回传的 queueIndex 是「本次下发给它的那一段」里的下标，不是整个歌单的下标。
          * 下发时只挑了「从当前首开始连续可播」的一段，所以这里要先还原成全局下标，
@@ -538,6 +578,9 @@ export function MusicPlayerBar() {
             cover: null,
           });
           diag('info', 'music', '原生自动切歌', { index: globalIndex });
+        } else if (!first && sameTrack && posSec !== undefined && posSec < 3) {
+          // 同一首从头重播（列表循环到它自己）：把 UI 进度对齐到开头，别停在上一轮的位置
+          useMusicPlayer.setState({ currentTime: posSec });
         }
       }
       if (st.status === 'diag') {
@@ -550,12 +593,26 @@ export function MusicPlayerBar() {
         diag('error', 'music', 'native-error', { reason: st.reason ?? '未知' });
         return;
       }
-      // 音乐播放曾有「切后台停止 / 进度跳 0」类问题且无日志可查，这里记录原生状态心跳
-      diag('info', 'music', 'media-state', {
-        status: st.status,
-        pos: typeof st.position === 'number' ? Math.round(st.position * 10) / 10 : undefined,
-        dur: typeof st.duration === 'number' ? Math.round(st.duration) : undefined,
-      });
+      /**
+       * 原生状态心跳：**必须节流**。
+       *
+       * 原生每 500ms 回传一次，而诊断日志是 300 条环形缓冲——不节流的话 2.5 分钟
+       * 就被心跳刷满，「原生队列已下发」「原生自动切歌」「取链成功」这些关键决策
+       * 全被挤掉，等于白装日志（用户反馈过「没日志可发」）。所以：
+       *   · 状态变化（playing↔paused↔buffering）立刻记一条；
+       *   · 同状态每 10 秒最多记一条，只用来确认「整体还在走」。
+       */
+      const nowMs = Date.now();
+      const statusChanged = st.status !== lastLoggedStatusRef.current;
+      if (statusChanged || nowMs - lastLoggedAtRef.current >= 10_000) {
+        lastLoggedStatusRef.current = st.status;
+        lastLoggedAtRef.current = nowMs;
+        diag('info', 'music', 'media-state', {
+          status: st.status,
+          pos: typeof st.position === 'number' ? Math.round(st.position * 10) / 10 : undefined,
+          dur: typeof st.duration === 'number' ? Math.round(st.duration) : undefined,
+        });
+      }
     });
   }, [nativeMedia]);
 

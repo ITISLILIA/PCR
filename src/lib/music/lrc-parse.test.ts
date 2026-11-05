@@ -142,6 +142,30 @@ describe('findActiveLine 当前行定位', () => {
   });
 });
 
+describe('非标准时间标签（真实上游数据）', () => {
+  it('末尾带时长后缀的 [mm:ss.xx-N] 要被吃掉而不是留在文本里', () => {
+    // 真实事故：某首歌的 LRC 是 [00:00.00-1] 编曲：Boysick，正则只认 [..] 直接结束，
+    // 于是整个标签原样渲染进了沉浸歌词页。
+    const { lines, timed } = parseLrc('[00:00.00-1] 编曲：Boysick\n[00:12.30-2] 第一句歌词');
+    expect(timed).toBe(true);
+    expect(lines.map((l) => l.text)).toEqual(['编曲：Boysick', '第一句歌词']);
+    expect(lines.every((l) => !l.text.includes('[00:'))).toBe(true);
+    expect(lines[1].time).toBeCloseTo(12.3, 3);
+  });
+
+  it('毫秒段也用冒号分隔的 [mm:ss:xx] 同样可解析', () => {
+    const { lines } = parseLrc('[01:02:50] 一句');
+    expect(lines[0].time).toBeCloseTo(62.5, 3);
+    expect(lines[0].text).toBe('一句');
+  });
+
+  it('多标签行里带后缀的每个标签都要计入时间轴', () => {
+    const { lines } = parseLrc('[00:10.00-1][00:20.00-3] 副歌');
+    expect(lines.map((l) => Math.round(l.time))).toEqual([10, 20]);
+    expect(lines.map((l) => l.text)).toEqual(['副歌', '副歌']);
+  });
+});
+
 describe('plainLyricLines 无时间轴降级', () => {
   it('纯文本按行拆分', () => {
     expect(plainLyricLines('第一句\n第二句')).toEqual([
