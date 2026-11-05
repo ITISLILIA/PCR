@@ -4,8 +4,7 @@ import { useEffect, useState } from 'react';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 
-const GITHUB_URL = 'https://github.com/ITISLILIA/PCR';
-const DOWNLOAD_SITE = 'https://www.lili123.eu.org/download/libretv/';
+import { CLIENT_VERSION, DOWNLOAD_SITE, GITHUB_URL, compareVersion } from '@/lib/client-version';
 
 /** 更新公告：有新版本时这里加一条。checkedAt 是该版本发布日期。 */
 const RELEASES: { version: string; date: string; notes: string[]; downloadUrl?: string }[] = [
@@ -22,19 +21,6 @@ const RELEASES: { version: string; date: string; notes: string[]; downloadUrl?: 
     downloadUrl: DOWNLOAD_SITE,
   },
 ];
-
-/** 与站点 /api/status 的 version（2.21.1 系）不同，这是**客户端发布版本**（2.0.x 系） */
-const CLIENT_VERSION = '2.0.28';
-
-function compareVersion(a: string, b: string): number {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
-    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
-  }
-  return 0;
-}
 
 export default function VersionPage() {
   const [updateAvailable, setUpdateAvailable] = useState<null | { version: string; downloadUrl: string }>(null);

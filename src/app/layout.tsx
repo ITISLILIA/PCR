@@ -3,6 +3,7 @@ import './globals.css';
 import { Providers } from '@/components/providers';
 import { TvFocusRoot } from '@/components/tv-focus-root';
 import { TvDeviceLinkReceiver } from '@/components/tv-device-link-receiver';
+import { UpdateNotifier } from '@/components/update-notifier';
 
 export const metadata: Metadata = {
   title: {
@@ -55,6 +56,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <TvFocusRoot />
           {/* 设备互连接收端：只在电视环境（或 ?receiver=1）激活，其余渲染 null */}
           <TvDeviceLinkReceiver />
+          {/* 全站新版本提示：启动后自动查一次下载站，有新版本在顶部弹提示条 */}
+          <UpdateNotifier />
           {children}
         </Providers>
       </body>
