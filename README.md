@@ -8,8 +8,7 @@
 
 ## 下载
 
-预编译安装包（安卓 / TV / Windows / macOS）见仓库 **Releases**，或 [下载站](https://www.lili123.eu.org/download/libretv/)。
-国内网络建议用下载站的直连链接（不经过 CDN 中转，速度更快）。
+预编译安装包（安卓 / TV / Windows / macOS）见仓库 **Releases**。
 
 ## 快速开始
 
@@ -41,7 +40,7 @@ node scripts/build-win.cjs
 node scripts/build-mac.cjs --arch both
 ```
 
-产物统一命名为 `PCR-<系统>-<版本>[-lite][-架构].<ext>`。
+产物统一命名为 `PCR-<系统>-<版本>[-架构].<ext>`。
 
 ## 技术栈
 
