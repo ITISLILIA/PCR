@@ -3,6 +3,7 @@ import type { MusicTrack, SourceConfig } from './types';
 // 仅类型引入：store.ts 运行时会引用本模块，反向只取类型不会形成运行时循环
 import type { LiveProbeEntry } from './store';
 import { PERSIST_KEY, flushPendingPersist } from './persist-storage';
+import { looksLikePinyin, pinyinScore } from './search-suggest';
 
 /**
  * IndexedDB 持久化（替代旧版 localStorage 数据库）：
@@ -95,6 +96,7 @@ export const db = new Dexie('libretv') as Dexie & {
   animeHistory: EntityTable<AnimeHistoryEntry, 'id'>;
   mediaFavorites: EntityTable<MediaFavoriteEntry, 'id'>;
   suggestCache: EntityTable<SuggestCacheEntry, 'q'>;
+  musicIndexCache: EntityTable<MusicIndexEntry, 'id'>;
 };
 
 db.version(1).stores({
@@ -132,6 +134,12 @@ db.version(5).stores({
 // v6：搜索联想缓存（曾联想过的片名）。只要【新增】一张表，升级不动既有数据。
 db.version(6).stores({
   suggestCache: 'q, lastAccess',
+});
+
+// v7：音乐索引缓存（榜单歌名 + 歌手，供搜索框做歌名/歌手联想）。
+// 只【新增】一张表，升级不动既有数据。
+db.version(7).stores({
+  musicIndexCache: 'id, syncAt',
 });
 
 export const MAX_HISTORY = 100;
@@ -213,6 +221,105 @@ export async function addSearchHistory(text: string): Promise<void> {
 }
 
 /** 联想缓存上限：只用来兜底，不需要太大 */
+export interface MusicIndexEntry {
+  /** 名称#歌手 —— 同一首歌在同一榜单里只会出现一次 */
+  id: string;
+  name: string;
+  artist: string;
+  syncAt: number;
+}
+
+/** 整份索引当一条记录存（id 固定），避免上千行小记录拖慢低端电视上的 IndexedDB */
+const MUSIC_INDEX_KEY = 'charts';
+export const MAX_MUSIC_INDEX = 600;
+
+export async function rememberMusic(songs: { name: string; artist?: string }[]): Promise<void> {
+  const now = Date.now();
+  const seen = new Set<string>();
+  const rows: MusicIndexEntry[] = [];
+  for (const s of songs) {
+    const name = (s.name || '').trim().slice(0, 60);
+    if (!name) continue;
+    const artist = (s.artist || '').trim().slice(0, 60);
+    const id = name + '#' + artist;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    rows.push({ id, name, artist, syncAt: now });
+    if (rows.length >= MAX_MUSIC_INDEX) break;
+  }
+  if (rows.length === 0) return;
+  try {
+    // 形状为「承载记录 + songs 数组」，读取端按 songs 还原
+    await db.musicIndexCache.put({
+      id: MUSIC_INDEX_KEY,
+      name: '',
+      artist: '',
+      syncAt: now,
+      songs: rows,
+    } as unknown as MusicIndexEntry);
+  } catch {
+    // 缓存失败不影响播放
+  }
+}
+
+export async function readMusicCache(): Promise<{ songs: MusicIndexEntry[]; syncAt: number }> {
+  try {
+    const rec = (await db.musicIndexCache.get(MUSIC_INDEX_KEY)) as unknown as
+      | (MusicIndexEntry & { songs?: MusicIndexEntry[] })
+      | undefined;
+    if (!rec) return { songs: [], syncAt: 0 };
+    const songs = Array.isArray(rec.songs) ? rec.songs : [];
+    return { songs, syncAt: rec.syncAt || 0 };
+  } catch {
+    return { songs: [], syncAt: 0 };
+  }
+}
+
+/**
+ * 在音乐索引里按「歌名 / 歌手」找候选。
+ * 拼音匹配必须在这里做：整份索引不读进组件内存，只把命中的几条返回。
+ * 索引不存在时直接返回空数组（首屏打开听歌页之前不会有索引）。
+ */
+export async function findMusicIndex(
+  keyword: string,
+  limit = 3
+): Promise<{ text: string; title: string; subtitle?: string; kind: 'music' }[]> {
+  const q = keyword.trim();
+  if (!q) return [];
+  try {
+    const cache = await readMusicCache();
+    if (cache.songs.length === 0) return [];
+    const lower = q.toLowerCase();
+    const wantPinyin = looksLikePinyin(q);
+    const scored: { row: MusicIndexEntry; score: number }[] = [];
+    for (const row of cache.songs) {
+      if (!row.name) continue;
+      let score = 0;
+      if (wantPinyin) {
+        score = Math.max(pinyinScore(q, row.name), pinyinScore(q, row.artist || ''));
+      } else if (row.name.toLowerCase().includes(lower)) {
+        score = 110;
+      } else if ((row.artist || '').toLowerCase().includes(lower)) {
+        score = 100;
+      }
+      if (score > 0) scored.push({ row, score });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    const seen = new Set<string>();
+    const out: { text: string; title: string; subtitle?: string; kind: 'music' }[] = [];
+    for (const { row } of scored) {
+      const key = row.name + '|' + (row.artist || '');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ text: row.name, title: row.name, subtitle: row.artist || undefined, kind: 'music' });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export const MAX_SUGGEST_CACHE = 400;
 
 export async function rememberSuggestions(

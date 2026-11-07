@@ -33,6 +33,7 @@ import { fetchUpstream } from '@/lib/fetch-utils';
 import {
   GD_API,
   MUSIC_SOURCE_KEYS,
+  MUSIC_URL_PRIORITY,
   dedupeTracks,
   getAdapter,
   normalizeGdPlaylistTrack,
@@ -41,6 +42,9 @@ import {
   neteaseOfficialSearch,
   type MusicSourceKey,
 } from './sources';
+
+/** trackFromQuery 缺歌名时的占位值；跨源回退要能识别它，不要当真歌名用 */
+export const UNKNOWN_TRACK_NAME = '未知歌曲';
 
 /** 直链缓存时长：Lead 要求 5~10 分钟，取 7 分钟 */
 export const URL_CACHE_TTL_MS = 7 * 60 * 1000;
@@ -258,10 +262,18 @@ export async function searchMusicResponse(params: {
 /** 同一首歌在另一个音源里的候选：按「歌名 + 主歌手」反查 */
 async function findCrossSourceCandidates(track: Pick<MusicTrack, 'name' | 'artist' | 'source'>): Promise<MusicTrack[]> {
   const primary = track.artist?.[0] || '';
+  /**
+   * 「未知歌曲」是 trackFromQuery 在缺少 name 时填的占位值，不是真歌名。
+   * 拿它去反查只会搜到一堆同名的占位结果，再被歌名精确匹配挡掉 —— 白等一轮超时。
+   * 没有真歌名时直接放弃跨源回退（调用方会返回中文错误，前端有换源入口）。
+   */
+  if (!track.name || track.name === UNKNOWN_TRACK_NAME) return [];
   const keyword = (track.name + ' ' + primary).trim();
   if (!keyword) return [];
   const out: MusicTrack[] = [];
-  for (const key of MUSIC_SOURCE_KEYS) {
+  // 按「国内可用性」排序：先落雪/酷我（直连 kw-er.kuwo.cn / kuwoMusicApi），最后才是走 gdstudio 的网易云
+  for (const key of MUSIC_URL_PRIORITY) {
+    if (!MUSIC_SOURCE_KEYS.includes(key)) continue;
     if (key === track.source) continue;
     try {
       const list = await getAdapter(key).search({ keyword, page: 1, limit: 10 });
@@ -349,7 +361,7 @@ export async function resolveMusicUrl(params: {
       }
     }
 
-    // 交叉回退：同一首歌在另一个音源里的版本（版权差异导致的「网易云没货、Joox 有」）
+    // 交叉回退：同一首歌在另一个音源里的版本（版权差异导致的「网易云没货、落雪有」）
     if (allowCross) {
       try {
         const cross = await findCrossSourceCandidates(track);
@@ -369,7 +381,7 @@ export async function resolveMusicUrl(params: {
       sourceKey: track.sourceKey,
       id: track.id,
       br,
-      error: '该曲目暂无可用播放地址（多为版权付费曲目），已尝试更换音源',
+      error: '这首歌暂时拿不到播放地址：已依次尝试落雪、酷我与网易云，可能是版权付费曲目，或当前网络访问不到上游音源',
     };
   })();
 
@@ -603,7 +615,7 @@ export function trackFromQuery(params: {
     sourceKey: source,
     id: params.id,
     source,
-    name: (params.name || '').trim() || '未知歌曲',
+    name: (params.name || '').trim() || UNKNOWN_TRACK_NAME,
     artist: (params.artist || '')
       .split(/[\/,、&]/)
       .map((s) => s.trim())

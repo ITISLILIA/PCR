@@ -24,6 +24,16 @@ export interface SuggestItem {
   via: 'pinyin' | 'douban';
 }
 
+/** 音乐联想候选：歌名 + 歌手，点开进听歌页而不是影视搜索 */
+export interface MusicSuggestItem {
+  /** 播放/搜索用的歌名 */
+  text: string;
+  title: string;
+  /** 歌手，展示在第二行，也参与匹配 */
+  subtitle?: string;
+  kind: 'music';
+}
+
 /** 拼音匹配结果：用于把「wxh」这类输入反解成候选关键词 */
 export interface PinyinMatch {
   text: string;

@@ -39,7 +39,15 @@ import { builtinMusicSources } from './source-registry';
 /** 内部音源枚举：与 MusicTrack.source 一致 */
 export type MusicSourceKey = 'netease' | 'joox' | 'kuwo' | 'luoxue';
 
-export const MUSIC_SOURCE_KEYS: readonly MusicSourceKey[] = ['netease'] as const;
+export const MUSIC_SOURCE_KEYS: readonly MusicSourceKey[] = ['netease', 'luoxue', 'kuwo'] as const;
+
+/**
+ * 取链优先顺序：国内网络下 gdstudio 整体不可用（无 UA 403 / 带 UA 超时），
+ * 所以网易云的直链基本拿不到；落雪（OIAPI 酷我聚合，走 kw-er.kuwo.cn 官方 CDN）
+ * 与酷我（kuwoMusicApi）是可用的第二条腿，必须排在它前面。
+ * 跨源回退 findCrossSourceCandidates 也复用这个顺序。
+ */
+export const MUSIC_URL_PRIORITY: readonly MusicSourceKey[] = ['luoxue', 'kuwo', 'netease'] as const;
 
 export interface MusicSourceMeta {
   key: MusicSourceKey;

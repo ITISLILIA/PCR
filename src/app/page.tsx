@@ -11,6 +11,7 @@ import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled 
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
+import type { MusicSuggestItem } from '@/lib/search-suggest';
 import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { useToast } from '@/components/toast';
 import { diag } from '@/lib/diag-log';
@@ -172,6 +173,13 @@ function HomeContent() {
     runSearch(text);
   };
 
+  /** 点音乐候选：带到听歌页自动搜索，不当作影视关键词 */
+  const pickMusic = (item: MusicSuggestItem) => {
+    searchHistory.close();
+    setInput(item.title);
+    router.push(`/music?q=${encodeURIComponent(item.title)}`, { scroll: false });
+  };
+
   const isSearching = Boolean(urlQuery) && searchQuery.isFetching && !searchQuery.data;
   // 聚合数据未就绪时，用已结算源的结果增量渲染（健康源不再等坏源超时）
   const streamedList = useMemo(
@@ -258,7 +266,7 @@ function HomeContent() {
                     searchHistory.resetActive();
                   }}
                   onFocus={searchHistory.onFocus}
-                  onKeyDown={(e) => searchHistory.onKeyDown(e, pickHistory)}
+                  onKeyDown={(e) => searchHistory.onKeyDown(e, pickHistory, pickMusic)}
                   role="combobox"
                   aria-label="搜索影片"
                   aria-expanded={searchHistory.visible}
@@ -308,6 +316,9 @@ function HomeContent() {
                 id="home-search-history"
                 matches={searchHistory.matches}
                 suggestItems={searchHistory.suggestItems}
+                suggestLoading={searchHistory.suggestLoading}
+                musicItems={searchHistory.musicItems}
+                onPickMusic={pickMusic}
                 activeIndex={searchHistory.activeIndex}
                 onPick={pickHistory}
                 onRemove={searchHistory.remove}

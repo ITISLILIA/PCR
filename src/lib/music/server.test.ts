@@ -171,7 +171,8 @@ describe('resolveMusicUrl 缓存与降级', () => {
     mockedFetch.mockImplementation(async () => jsonResponse({ url: '', detail: '版权受限' }));
     const r = await resolveMusicUrl({ track: track(), crossSource: false });
     expect(r.url).toBeUndefined();
-    expect(r.error).toContain('暂无可用播放地址');
+    expect(r.error).toContain('拿不到播放地址');
+    expect(r.error).toContain('落雪');
   });
 
   it('上游抛异常（限流 HTML）时也返回 error 而非抛出', async () => {

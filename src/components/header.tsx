@@ -9,6 +9,7 @@ import { HistoryPanel } from './history-panel';
 import { requestShowDownloadManager } from './download-manager';
 import { Icon } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
+import type { MusicSuggestItem } from '@/lib/search-suggest';
 import { cn } from '@/lib/utils';
 
 /** 顶部导航：Logo、搜索框（首页外）、历史、设置 */
@@ -33,6 +34,13 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const pickHistory = (text: string) => {
     setQuery(text);
     submitSearch(text);
+  };
+
+  /** 点音乐候选：直接带去听歌页播放，不走影视搜索 */
+  const pickMusic = (item: MusicSuggestItem) => {
+    searchHistory.close();
+    setQuery(item.title);
+    router.push(`/music?q=${encodeURIComponent(item.title)}`, { scroll: false });
   };
 
   return (
@@ -75,7 +83,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                     searchHistory.resetActive();
                   }}
                   onFocus={searchHistory.onFocus}
-                  onKeyDown={(e) => searchHistory.onKeyDown(e, pickHistory)}
+                  onKeyDown={(e) => searchHistory.onKeyDown(e, pickHistory, pickMusic)}
                   role="combobox"
                   aria-expanded={searchHistory.visible}
                   aria-controls="header-search-history"
@@ -91,7 +99,10 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                     id="header-search-history"
                     matches={searchHistory.matches}
                     suggestItems={searchHistory.suggestItems}
+                    suggestLoading={searchHistory.suggestLoading}
                     activeIndex={searchHistory.activeIndex}
+                    musicItems={searchHistory.musicItems}
+                    onPickMusic={pickMusic}
                     onPick={pickHistory}
                     onRemove={searchHistory.remove}
                     onClearAll={searchHistory.clearAll}

@@ -6,13 +6,16 @@ import {
   addSearchHistory,
   clearSearchHistory,
   db,
+  findMusicIndex,
+  readMusicCache,
+  rememberMusic,
   rememberSuggestions,
   removeSearchHistory,
   readSuggestions,
   restoreSearchHistory,
 } from '@/lib/db';
 import { diag } from '@/lib/diag-log';
-import { looksLikePinyin, pinyinScore, type SuggestItem } from '@/lib/search-suggest';
+import { looksLikePinyin, pinyinScore, type MusicSuggestItem, type SuggestItem } from '@/lib/search-suggest';
 import { cn } from '@/lib/utils';
 import { useToast } from './toast';
 import { Icon } from './icon';
@@ -46,6 +49,55 @@ export function useSearchHistory(input: string) {
   // 遥控器/TV 端一个字一个字选太慢，手机上又常打错字，所以只要输入非空就补候选。
   // 中文走服务端豆瓣 suggest；拼音/首字母走服务端热榜拼音索引 + 本地已联想过的片名。
   const suggestQuery = input.trim();
+  /**
+   * 音乐索引同步：进听歌页才拉（走客户端自己的 fetch，自动带登录态与代理）。
+   * 榜单接口与听歌页共用同一份服务端缓存，所以基本上不会多花一次请求。
+   * 索引过期判据用 6 小时，失败静默——联想是锦上添花，不能因此报错或阻塞输入。
+   */
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.location.pathname.startsWith('/music')) return;
+    let cancelled = false;
+    (async () => {
+      const cache = await readMusicCache().catch(() => ({ songs: [], syncAt: 0 }));
+      if (cancelled || Date.now() - cache.syncAt < 6 * 60 * 60 * 1000) return;
+      try {
+        const res = await fetch('/api/music/charts', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { charts?: { source?: string; key?: string }[] };
+        const first = (data.charts ?? []).find((c) => c.source === 'netease' && c.key);
+        if (!first?.key) return;
+        const listRes = await fetch(`/api/music/playlists?id=${encodeURIComponent(first.key)}`, { cache: 'no-store' });
+        if (!listRes.ok) return;
+        const listData = (await listRes.json()) as { playlists?: { name?: string; artist?: string | string[] }[] };
+        const songs = (listData.playlists ?? []).map((t) => ({
+          name: t.name || '',
+          artist: Array.isArray(t.artist) ? t.artist.join(' / ') : t.artist || '',
+        }));
+        if (!cancelled && songs.length > 0) await rememberMusic(songs);
+      } catch {
+        // 静默：联想索引失败不影响听歌
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /**
+   * 音乐联想：影视库里没有的（歌名/歌手）在影视联想之后并排给出，一眼能分清。
+   * 只用本地索引匹配、不额外打请求——索引由 /api/music/charts 落库，随榜单更新。
+   */
+  const musicSuggestions = useQuery({
+    queryKey: ['musicSuggest', suggestQuery],
+    enabled: suggestQuery.length >= 1,
+    staleTime: 5 * 60 * 1000,
+    queryFn: async (): Promise<MusicSuggestItem[]> => {
+      // 拼音匹配放在 IndexedDB 查询里算，不把整份索引读进内存
+      return findMusicIndex(suggestQuery, 3).catch(() => []);
+    },
+  });
+
   const suggestions = useQuery({
     queryKey: ['searchSuggest', suggestQuery],
     enabled: suggestQuery.length >= 1,
@@ -94,10 +146,27 @@ export function useSearchHistory(input: string) {
     [suggestQuery, matches, suggestions.data]
   );
 
+  const musicItems = useMemo(() => {
+    if (!suggestQuery) return [];
+    const taken = new Set(suggestItems.map((s) => s.title));
+    return (musicSuggestions.data ?? []).filter((m) => !taken.has(m.title)).slice(0, 3);
+  }, [suggestQuery, suggestItems, musicSuggestions.data]);
+
+  /**
+   * 联想是否还在路上。
+   * 用户反馈「联想不明显」的真实观感来源：打完字到结果回来之间下拉是空的，
+   * 看起来就像这个功能不存在。所以加载态也要把面板撑开并显示一行「正在联想…」。
+   */
+  const suggestLoading =
+    suggestQuery.length >= 1 &&
+    suggestItems.length === 0 &&
+    musicItems.length === 0 &&
+    (suggestions.isFetching || musicSuggestions.isFetching || suggestions.isPending);
+
   // 唯一命中项与输入内容完全一致时不展开：否则会盖住用户刚敲进去的内容
   const visible =
     open &&
-    (matches.length > 0 || suggestItems.length > 0) &&
+    (matches.length > 0 || suggestItems.length > 0 || musicItems.length > 0 || suggestLoading) &&
     !(matches.length === 1 && matches[0].text === input.trim());
 
   // 点按下拉之外的任意位置收起
@@ -151,11 +220,15 @@ export function useSearchHistory(input: string) {
 
   // 键盘上下键与 Enter 在两段列表之间连续移动：联想在前、历史在后
   const options = useMemo(
-    () => [...suggestItems.map((s) => s.text), ...matches.map((m) => m.text)],
-    [suggestItems, matches]
+    () => [...suggestItems.map((s) => s.text), ...musicItems.map((m) => m.text), ...matches.map((m) => m.text)],
+    [suggestItems, musicItems, matches]
   );
 
-  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>, onPick: (text: string) => void) => {
+  const onKeyDown = (
+    e: KeyboardEvent<HTMLInputElement>,
+    onPick: (text: string) => void,
+    onPickMusic?: (item: MusicSuggestItem) => void
+  ) => {
     if (e.key === 'Escape') {
       close();
       return;
@@ -170,15 +243,28 @@ export function useSearchHistory(input: string) {
     } else if (e.key === 'Enter' && activeIndex >= 0 && options[activeIndex]) {
       // 有高亮项时 Enter 采用该项，不再提交输入框原文
       e.preventDefault();
-      onPick(options[activeIndex]);
+      applyActive(onPick, onPickMusic);
     }
   };
+
+  /** 高亮项落在音乐候选段时按音乐处理（跳听歌页并播放），否则当影视关键词搜索 */
+  function applyActive(onPick: (text: string) => void, onPickMusic?: (item: MusicSuggestItem) => void) {
+    const mi = activeIndex - suggestItems.length;
+    if (mi >= 0 && mi < musicItems.length && onPickMusic) {
+      onPickMusic(musicItems[mi]);
+      return;
+    }
+    const text = options[activeIndex];
+    if (text) onPick(text);
+  }
 
   return {
     visible,
     matches,
     suggestItems,
-    suggestPending: suggestions.isFetching && suggestItems.length === 0,
+    musicItems,
+    suggestLoading,
+    suggestPending: suggestLoading,
     activeIndex,
     containerRef,
     close,
@@ -204,6 +290,9 @@ export function SearchHistoryDropdown({
   id,
   matches,
   suggestItems = [],
+  suggestLoading = false,
+  musicItems = [],
+  onPickMusic,
   activeIndex,
   onPick,
   onRemove,
@@ -214,12 +303,18 @@ export function SearchHistoryDropdown({
   matches: { text: string }[];
   /** 联想候选（片名），排在最近搜索之前 */
   suggestItems?: SuggestItem[];
+  /** 联想还在路上：下拉里显示一行「正在联想…」，避免打完字面板空空如也 */
+  suggestLoading?: boolean;
+  /** 音乐联想（歌名/歌手），排在影视联想之后 */
+  musicItems?: MusicSuggestItem[];
+  /** 点音乐候选：跳听歌页并直接播放，不当作影视搜索词 */
+  onPickMusic?: (item: MusicSuggestItem) => void;
   activeIndex: number;
   onPick: (text: string) => void;
   onRemove: (text: string) => void;
   onClearAll: () => void;
 }) {
-  const hasSuggest = suggestItems.length > 0;
+  const hasSuggest = suggestItems.length > 0 || musicItems.length > 0 || suggestLoading;
   return (
     <div
       className={cn(
@@ -227,7 +322,7 @@ export function SearchHistoryDropdown({
         'rounded-b-xl border-x border-b border-accent bg-surface-raised shadow-2xl animate-fade-in'
       )}
     >
-      {hasSuggest && (
+      {suggestItems.length > 0 && (
         <div className="flex items-center gap-1.5 pl-4 pr-2 py-2 border-b border-line text-xs text-faint">
           <Icon name="search" className="w-3.5 h-3.5" />
           猜你想找
@@ -239,6 +334,15 @@ export function SearchHistoryDropdown({
         aria-label={hasSuggest ? '搜索联想' : '最近搜索'}
         className="max-h-[min(70vh,400px)] overflow-y-auto scrollbar-thin py-1"
       >
+        {suggestLoading && (
+          <li
+            className="flex items-center gap-2 pl-4 pr-2 py-2.5 text-sm text-faint"
+            role="presentation"
+          >
+            <span className="w-3.5 h-3.5 shrink-0 animate-spin rounded-full border-2 border-line border-t-accent" aria-hidden />
+            正在联想…
+          </li>
+        )}
         {suggestItems.map((s, i) => (
           <li
             key={`suggest-${s.text}`}
@@ -265,6 +369,46 @@ export function SearchHistoryDropdown({
             </button>
           </li>
         ))}
+        {musicItems.length > 0 && (
+          <li
+            className={cn(
+              'flex items-center gap-1.5 pl-4 pr-2 py-2 text-xs text-faint',
+              // 上方没有影视联想时，这条自己撑起分隔线
+              suggestItems.length === 0 ? 'border-b border-line' : 'border-t border-line'
+            )}
+            role="presentation"
+          >
+            <Icon name="bolt" className="w-3.5 h-3.5" />
+            音乐
+          </li>
+        )}
+        {musicItems.map((m, i) => {
+          const idx = suggestItems.length + i;
+          return (
+            <li
+              key={`music-${m.text}-${m.subtitle ?? ''}`}
+              id={`${id}-${idx}`}
+              role="option"
+              aria-selected={idx === activeIndex}
+              className={cn('flex items-center hover:bg-hover', idx === activeIndex && 'bg-hover')}
+            >
+              <button
+                type="button"
+                className="flex-1 min-w-0 flex items-center gap-2.5 pl-4 pr-2 py-2 text-left text-sm text-content"
+                onClick={() => (onPickMusic ? onPickMusic(m) : onPick(m.text))}
+              >
+                <span className="w-6 h-9 shrink-0 rounded bg-chip grid place-items-center text-faint" aria-hidden>
+                  <Icon name="bolt" className="w-3.5 h-3.5" />
+                </span>
+                <span className="min-w-0 flex flex-col">
+                  <span className="truncate">{m.title}</span>
+                  {m.subtitle && <span className="truncate text-xs text-faint">{m.subtitle}</span>}
+                </span>
+                <Icon name="chevronDown" className="w-3.5 h-3.5 shrink-0 -rotate-90 text-faint" />
+              </button>
+            </li>
+          );
+        })}
         {matches.length > 0 && (
           <li className="flex items-center justify-between pl-4 pr-2 py-1.5 border-t border-line text-xs text-faint" role="presentation">
             <span className="flex items-center gap-1.5">
@@ -281,7 +425,7 @@ export function SearchHistoryDropdown({
           </li>
         )}
         {matches.map((h, i) => {
-          const idx = suggestItems.length + i;
+          const idx = suggestItems.length + musicItems.length + i;
           return (
             <li
               key={h.text}
