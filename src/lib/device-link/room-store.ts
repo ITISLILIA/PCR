@@ -14,6 +14,13 @@ import {
   type DeviceEnvelope,
   type DeviceInfo,
 } from './protocol';
+import {
+  TICKET_MAX_USES,
+  TICKET_TTL_MS,
+  ticketUsable,
+  type PairingTicket,
+} from './pairing';
+import { newTicket } from './pairing-server';
 
 interface DeviceRecord extends DeviceInfo {
   /** 该设备已配对（互见）的设备 id 集合 */
@@ -24,12 +31,19 @@ interface Store {
   devices: Map<string, DeviceRecord>;
   /** 命令队列（FIFO，按 to 分组） */
   queue: DeviceEnvelope[];
+  /**
+   * 扫码配对票据（ticket → 票据）。只留最新一张：每台电视同时只该有一张有效二维码，
+   * 否则旧票据会一直挂到过期，谁都能拿十几分钟前的码进来。
+   */
+  tickets: Map<string, PairingTicket>;
 }
 
 const g = globalThis as typeof globalThis & { __libretvDeviceLinkStore?: Store };
 
 function store(): Store {
-  if (!g.__libretvDeviceLinkStore) g.__libretvDeviceLinkStore = { devices: new Map(), queue: [] };
+  if (!g.__libretvDeviceLinkStore) {
+    g.__libretvDeviceLinkStore = { devices: new Map(), queue: [], tickets: new Map() };
+  }
   return g.__libretvDeviceLinkStore;
 }
 
@@ -83,6 +97,9 @@ function sweep(): void {
     if (idle > 10 * 60_000) s.devices.delete(id);
   }
   s.queue = s.queue.filter((e) => e.expiresAt > now);
+  for (const [key, t] of s.tickets) {
+    if (!ticketUsable(t, now)) s.tickets.delete(key);
+  }
 }
 
 /** 列出对 viewer 可见的设备：在线 + 已配对（或待配对的 receiver，供首次配对） */
@@ -158,9 +175,69 @@ export function pollCommands(receiverId: string): DeviceEnvelope[] {
   return mine;
 }
 
+/**
+ * 为一台接收端签发配对票据（电视页面加载/点刷新时调用）。
+ * 同一接收端重签会顶掉上一张 —— 电视屏幕上只显示一个二维码，旧码立刻作废。
+ */
+export function issueTicket(receiverId: string): PairingTicket | null {
+  const s = store();
+  const rec = s.devices.get(String(receiverId || ''));
+  if (!rec) return null;
+  for (const [key, t] of s.tickets) {
+    if (t.receiverId === rec.id) s.tickets.delete(key);
+  }
+  const now = Date.now();
+  const t: PairingTicket = {
+    ticket: newTicket(),
+    receiverId: rec.id,
+    receiverName: rec.name,
+    createdAt: now,
+    expiresAt: now + TICKET_TTL_MS,
+    used: 0,
+  };
+  s.tickets.set(t.ticket, t);
+  return t;
+}
+
+/** 查询票据（不消耗次数，供电视页面轮询「已连接几台」） */
+export function peekTicket(ticket: string): PairingTicket | null {
+  sweep();
+  return store().tickets.get(String(ticket || '')) ?? null;
+}
+
+/**
+ * 手机兑换票据：校验有效期/次数，把 controller 与接收端配对，次数 +1。
+ * 返回 { receiverId, receiverName }；票据不可用时返回 null。
+ */
+export function redeemTicket(
+  ticket: string,
+  controllerId: string
+): { receiverId: string; receiverName: string; remaining: number } | null {
+  sweep();
+  const s = store();
+  const t = s.tickets.get(String(ticket || ''));
+  if (!t || !ticketUsable(t)) return null;
+  const receiver = s.devices.get(t.receiverId);
+  const controller = s.devices.get(String(controllerId || ''));
+  // 任一方不在（电视重启 / 手机 id 失效）就作废，让用户重新扫码
+  if (!receiver || !controller) return null;
+  // 只有接收端能用票据拉配对；控制器之间互配没有意义
+  if (receiver.role !== 'receiver') return null;
+  receiver.paired.add(controller.id);
+  controller.paired.add(receiver.id);
+  t.used += 1;
+  if (t.used >= TICKET_MAX_USES) s.tickets.delete(t.ticket);
+  return {
+    receiverId: receiver.id,
+    receiverName: receiver.name,
+    remaining: Math.max(0, TICKET_MAX_USES - t.used),
+  };
+}
+
 /** 供测试：清空全部状态 */
 export function resetDeviceStore(): void {
   const s = store();
   s.devices.clear();
   s.queue = [];
+  s.tickets.clear();
 }

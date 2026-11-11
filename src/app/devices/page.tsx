@@ -15,6 +15,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 import { cn } from '@/lib/utils';
@@ -29,6 +30,7 @@ import {
   type DeviceInfo,
   type RemoteKeyName,
 } from '@/lib/device-link/protocol';
+import { DevicePairScanner } from '@/components/device-pair-scanner';
 import { DeviceFilePanel } from './device-file-panel';
 import { PushMediaPanel } from './push-media-panel';
 // 图标：项目未依赖 lucide-react，用内联 SVG（与 music-icons 同思路），避免新增依赖
@@ -145,6 +147,7 @@ export default function DevicesPage() {
   const [text, setText] = useState('');
   const [filesOpen, setFilesOpen] = useState(false);
   const startedRef = useRef(false);
+  const router = useRouter();
 
   // 进入页面：注册 controller + 心跳
   useEffect(() => {
@@ -188,6 +191,17 @@ export default function DevicesPage() {
             <p className="text-sm text-muted mb-4">
               选择同一 WiFi 下的接收端（电视/桌面）开始遥控。
             </p>
+            <div className="mb-4">
+              <DevicePairScanner
+                onResolved={({ base, ticket }) => {
+                  // 扫码拿到的是电视自己的地址：带上票据跳过去，由 /connect 完成配对，
+                  // 配好后自动跳回本机的遥控面板。
+                  const q = ticket ? `?tk=${encodeURIComponent(ticket)}` : '';
+                  const back = typeof window !== 'undefined' ? window.location.origin : '';
+                  router.push(`${base}/connect${q}${q ? '&' : '?'}back=${encodeURIComponent(back + '/devices')}`);
+                }}
+              />
+            </div>
             <div className="space-y-2">
               {devices.length === 0 && (
                 <div className="rounded-2xl bg-surface border border-line p-6 text-center text-sm text-muted">

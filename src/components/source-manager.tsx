@@ -29,6 +29,8 @@ import { useSourceProbe } from './use-source-probe';
 import { allLiveSources, isSourceDisabled, keyBelongsToSubscription, resolveSource, subKeyPrefix, useAppStore } from '@/lib/store';
 import type { SourceConfig } from '@/lib/types';
 import { useToast } from './toast';
+import { useRouter } from 'next/navigation';
+import { parsePairTarget } from '@/lib/device-link/pairing';
 import { formatRelativeTime, hostnameOf, validateSourceUrl, cn } from '@/lib/utils';
 import { exportConfig, importConfig } from '@/lib/db';
 import { PERSIST_KEY } from '@/lib/persist-storage';
@@ -46,7 +48,7 @@ import { describeParseStats } from '@/lib/tvbox-parser';
  */
 
 type PrimaryTab = 'sources' | 'prefs' | 'data';
-type SecondaryTab = 'vod' | 'live' | 'subs' | 'playback' | 'image' | 'home' | 'io';
+type SecondaryTab = 'vod' | 'live' | 'subs' | 'playback' | 'image' | 'home' | 'devices' | 'io';
 
 const PRIMARY_TABS: { id: PrimaryTab; label: string; icon: IconName }[] = [
   { id: 'sources', label: '源管理', icon: 'link' },
@@ -64,6 +66,7 @@ const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> 
     { id: 'playback', label: '播放与过滤' },
     { id: 'image', label: '封面图加载' },
     { id: 'home', label: '首页与内容' },
+    { id: 'devices', label: '设备互连' },
   ],
   data: [{ id: 'io', label: '配置导入导出' }],
 };
@@ -142,9 +145,72 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
       {current === 'playback' && <PlaybackPanel />}
       {current === 'image' && <ImagePanel />}
       {current === 'home' && <HomePanel />}
+      {current === 'devices' && <DeviceLinkPanel onClose={onClose} />}
       {current === 'subs' && <SourceSubscriptions />}
       {current === 'io' && <ConfigIoPanel />}
     </Drawer>
+  );
+}
+
+/**
+ * 设备互连：把手机变成电视的遥控器。
+ *
+ * 为什么需要配对：设备互连的信令是「同一台 PCR 服务器」里的内存态，
+ * 手机连不到电视的内嵌服务就互相发现不了。扫码把地址 + 一次性票据带给手机，
+ * 手机再连过去即可（电视壳的内嵌服务需监听 0.0.0.0）。
+ */
+function DeviceLinkPanel({ onClose }: { onClose: () => void }) {
+  const router = useRouter();
+  const toast = useToast().toast;
+  const [addr, setAddr] = useState('');
+
+  const go = () => {
+    const target = parsePairTarget(addr.trim());
+    if (!target) {
+      toast('地址格式不正确，例如 192.168.1.5:8081/connect');
+      return;
+    }
+    onClose();
+    router.push(`${target.base}/devices${target.ticket ? '?tk=' + encodeURIComponent(target.ticket) : ''}`);
+  };
+
+  return (
+    <div className="space-y-4">
+      <SectionTitle title="手机遥控电视" />
+      <p className="text-sm text-muted leading-relaxed">
+        在电视上长按遥控器 OK 打开壳设置，选「扫码配对（手机遥控）」，用这里扫描电视上的二维码即可连上。
+      </p>
+      <div className="rounded-xl border border-line bg-chip p-4 space-y-3">
+        <div className="text-sm font-medium text-content">扫电视上的二维码</div>
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            router.push('/devices');
+          }}
+          data-tv-focusable
+          className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white"
+        >
+          <Icon name="link" className="w-4 h-4" />
+          打开扫码
+        </button>
+      </div>
+      <div className="rounded-xl border border-line bg-chip p-4 space-y-3">
+        <div className="text-sm font-medium text-content">手动输入电视地址</div>
+        <SearchInput value={addr} onChange={setAddr} placeholder="192.168.1.5:8081/connect" />
+        <button
+          type="button"
+          onClick={go}
+          data-tv-focusable
+          className="inline-flex items-center gap-2 rounded-lg border border-line px-4 py-2 text-sm text-content"
+        >
+          连接
+        </button>
+        <p className="text-xs text-faint">
+          两端需在同一局域网。电视壳需要允许局域网访问，否则只会显示「当前服务只监听本机」。
+        </p>
+      </div>
+    </div>
   );
 }
 
