@@ -30,7 +30,9 @@ export type ShellMessageType =
   /** 仅 TV：确认已消费某条 tv-back（payload = { id }），壳据此取消 300ms 后的默认返回 */
   | 'tv-back-ack'
   /** 仅桌面壳：界面缩放，payload = { action: 'in' | 'out' | 'reset' } */
-  | 'ui-zoom';
+  | 'ui-zoom'
+  /** 仅 TV 壳：直接打开壳设置菜单（音量/分辨率/扫码配对等原生项） */
+  | 'open-settings';
 
 export type ShellInboundType = 'shell-response' | 'media-state' | 'tv-back' | 'app-visibility';
 
@@ -79,6 +81,8 @@ export const SHELL_MESSAGE_TYPES: readonly ShellMessageType[] = [
   'tv-back-ack',
   // 桌面壳界面缩放：preload 直接发，壳侧改 zoomFactor 并写回 settings
   'ui-zoom',
+  // TV 壳原生设置菜单（音量/分辨率/扫码配对）
+  'open-settings',
 ];
 
 /** 兼容既有命名（部分页面/文档写作 SHELL_TYPES） */
@@ -493,6 +497,14 @@ export function isTvBackConsumed(): boolean {
 /** 手动回确认（一般不需要；`onTvBack` 会自动回） */
 export function shellTvBackAck(id?: string): void {
   sendToShell('tv-back-ack', { id });
+}
+
+/**
+ * 打开电视壳的原生设置菜单（修改服务器地址、扫码配对、分辨率等）。
+ * 只在 TV 壳里有意义：其它壳没有这个菜单，调用会被忽略。
+ */
+export function shellOpenSettings(): void {
+  sendToShell('open-settings');
 }
 
 /** 原生播放器状态回调（播放/暂停/缓冲） */

@@ -12,6 +12,7 @@ import {
 import { Dropdown, type DropdownOption } from './dropdown';
 import { Icon, type IconName } from './icon';
 import { LiveSourceManager } from './live-source-manager';
+import { getShellPlatform, isShell, shellOpenSettings } from '@/lib/shell-bridge';
 import {
   HealthBadge,
   SearchInput,
@@ -174,12 +175,33 @@ function DeviceLinkPanel({ onClose }: { onClose: () => void }) {
     router.push(`${target.base}/devices${target.ticket ? '?tk=' + encodeURIComponent(target.ticket) : ''}`);
   };
 
+  // 电视壳里本机就是那台电视：控制端页面上的扫码/输地址没有意义，
+  // 直接给一个进壳原生设置的入口（扫码配对、分辨率、服务器地址都在里面）。
+  const onTv = isShell() && getShellPlatform() === 'androidtv';
+
   return (
     <div className="space-y-4">
       <SectionTitle title="手机遥控电视" />
       <p className="text-sm text-muted leading-relaxed">
-        在电视上长按遥控器 OK 打开壳设置，选「扫码配对（手机遥控）」，用这里扫描电视上的二维码即可连上。
+        在电视上打开「壳设置」选「扫码配对（手机遥控）」，用手机 PCR 扫电视上的二维码即可连上。
       </p>
+      {onTv && (
+        <div className="rounded-xl border border-line bg-chip p-4 space-y-3">
+          <div className="text-sm font-medium text-content">本机就是电视</div>
+          <button
+            type="button"
+            onClick={() => shellOpenSettings()}
+            data-tv-focusable
+            className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white"
+          >
+            <Icon name="gear" className="w-4 h-4" />
+            打开壳设置（含扫码配对）
+          </button>
+          <p className="text-xs text-faint">
+            电视壳设置里有「扫码配对」「修改服务器地址」「分辨率」等原生选项。
+          </p>
+        </div>
+      )}
       <div className="rounded-xl border border-line bg-chip p-4 space-y-3">
         <div className="text-sm font-medium text-content">扫电视上的二维码</div>
         <button
