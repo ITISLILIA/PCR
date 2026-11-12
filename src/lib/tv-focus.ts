@@ -701,6 +701,12 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
     return { dispose() {}, refocus() {}, navigate: () => false };
   }
   const restoreStyles = installTvStyles(doc);
+  // 电视端专用界面：壳（或 ?tv=1）显式要求时再加 tv-mode 粗粒度样式，
+  // 之前只加 tv-focus-ready，导致 isTvEnv 为真但整套大屏样式从没生效过。
+  const tvFlag = (win as unknown as { __PCR_TV_UI__?: boolean }).__PCR_TV_UI__ === true;
+  if (win.__SHELL_PLATFORM__ === 'androidtv' || tvFlag) {
+    doc.documentElement.classList.add('tv-mode');
+  }
   doc.documentElement.classList.add('tv-focus-ready');
   const backRouter = createBackRouter();
   let lastSeek = { direction: -1 as -1 | 1, step: TV_SEEK_STEP, at: 0 };

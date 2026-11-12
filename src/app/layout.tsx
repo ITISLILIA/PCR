@@ -49,6 +49,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               "}catch(e){}})()",
           }}
         />
+        {/* 电视端专用界面标记：首屏前同步，避免从手机版布局跳到电视版时闪一下。
+            TV 壳设置里打开「电视端专用界面」后地址带 ?tv=1，这里把它固化下来；
+            installTvFocus 与各处 isTvEnv 都认它。 */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "(function(){try{var q=location.search;var on=/[?&]tv=1(&|$)/.test(q);" +
+              "if(on){try{sessionStorage.setItem('pcr-tv-ui','1');}catch(e){}}" +
+              "else{try{if(sessionStorage.getItem('pcr-tv-ui')==='1')on=true;}catch(e){}}" +
+              "if(on){window.__PCR_TV_UI__=true;document.documentElement.classList.add('tv-mode');}" +
+              "}catch(e){}})()",
+          }}
+        />
       </head>
       <body>
         <Providers>

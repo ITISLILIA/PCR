@@ -172,7 +172,10 @@ function DeviceLinkPanel({ onClose }: { onClose: () => void }) {
       return;
     }
     onClose();
-    router.push(`${target.base}/devices${target.ticket ? '?tk=' + encodeURIComponent(target.ticket) : ''}`);
+    // 带上票据回本机设备页，由它调 /api/device/remote-redeem 完成配对；
+    // 不能直接 router.push 到电视的地址 —— 手机壳会把跨站主框架跳转丢给系统浏览器。
+    const q = target.ticket ? '?tk=' + encodeURIComponent(target.ticket) : '';
+    router.push(`/devices?host=${encodeURIComponent(target.base)}${q ? '&' + q.slice(1) : ''}`);
   };
 
   // 电视壳里本机就是那台电视：控制端页面上的扫码/输地址没有意义，

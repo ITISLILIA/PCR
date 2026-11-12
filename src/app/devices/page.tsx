@@ -15,7 +15,6 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 import { cn } from '@/lib/utils';
@@ -31,6 +30,7 @@ import {
   type RemoteKeyName,
 } from '@/lib/device-link/protocol';
 import { DevicePairScanner } from '@/components/device-pair-scanner';
+import { parsePairTarget } from '@/lib/device-link/pairing';
 import { DeviceFilePanel } from './device-file-panel';
 import { PushMediaPanel } from './push-media-panel';
 // 图标：项目未依赖 lucide-react，用内联 SVG（与 music-icons 同思路），避免新增依赖
@@ -146,8 +146,10 @@ export default function DevicesPage() {
   const [target, setTarget] = useState<DeviceInfo | null>(null);
   const [text, setText] = useState('');
   const [filesOpen, setFilesOpen] = useState(false);
+  const [pairing, setPairing] = useState(false);
+  const [pairError, setPairError] = useState<string | null>(null);
   const startedRef = useRef(false);
-  const router = useRouter();
+  const autoPairedRef = useRef(false);
 
   // 进入页面：注册 controller + 心跳
   useEffect(() => {
@@ -185,6 +187,60 @@ export default function DevicesPage() {
     };
   }, [my]);
 
+  /**
+   * 扫码后在本机完成配对：交给服务端去联系电视兑换票据，成功后直接展开那台电视的遥控面板。
+   * 全程不离开本 App —— 手机壳 WebView 不允许主框架跨站跳转。
+   */
+  const pairWithTv = async (t: { base: string; ticket: string }) => {
+    if (!my) return;
+    setPairing(true);
+    try {
+      const res = await fetch('/api/device/remote-redeem', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: t.base, ticket: t.ticket, controllerId: my.id }),
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        device?: DeviceInfo | null;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.device) {
+        setPairError(data.error || '配对失败，请确认手机和电视在同一 WiFi 后重试');
+        return;
+      }
+      setPairError(null);
+      const device = data.device;
+      // 立刻进遥控面板，不用等下一轮 3s 轮询
+      setDevices((prev) => (prev.some((d) => d.id === device.id) ? prev : [...prev, device]));
+      setTarget(device);
+    } catch {
+      setPairError('配对失败，请检查网络后重试');
+    } finally {
+      setPairing(false);
+    }
+  };
+
+  // 手动输入电视地址时（设备互连页的「连接」按钮）会带 ?host=&tk= 回来，进入页面自动配对一次。
+  // 用 searchParams 而不是 useSearchParams，避免整页需要 Suspense 边界。
+  useEffect(() => {
+    if (!my || autoPairedRef.current) return;
+    autoPairedRef.current = true;
+    const sp = new URLSearchParams(window.location.search);
+    const host = sp.get('host') || '';
+    const tk = sp.get('tk') || '';
+    if (!host) return;
+    const parsed = parsePairTarget(host);
+    if (!parsed) {
+      setPairError('电视地址格式不正确');
+      return;
+    }
+    void pairWithTv({ base: parsed.base, ticket: tk });
+    // pairWithTv 依赖 my，只应在 my 就绪后跑一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [my]);
+
   return (
     <div className="min-h-screen flex flex-col">
       <Header />
@@ -197,14 +253,23 @@ export default function DevicesPage() {
             </p>
             <div className="mb-4">
               <DevicePairScanner
-                onResolved={({ base, ticket }) => {
-                  // 扫码拿到的是电视自己的地址：带上票据跳过去，由 /connect 完成配对，
-                  // 配好后自动跳回本机的遥控面板。
-                  const q = ticket ? `?tk=${encodeURIComponent(ticket)}` : '';
-                  const back = typeof window !== 'undefined' ? window.location.origin : '';
-                  router.push(`${base}/connect${q}${q ? '&' : '?'}back=${encodeURIComponent(back + '/devices')}`);
+                onResolved={(t) => {
+                  // 扫码拿到的是电视的地址，但**不能跳过去**：手机壳的 WebView 只允许主框架
+                  // 留在同源地址，跨站会被丢给系统浏览器（那里没有壳注入、没有登录态）。
+                  // 正确做法是让本机服务去联系电视，把票据换成配对关系，配好后直接展开遥控面板。
+                  void pairWithTv(t);
                 }}
               />
+              {pairing && (
+                <p className="mt-2 text-sm text-muted" role="status">
+                  正在连接电视…
+                </p>
+              )}
+              {pairError && (
+                <p className="mt-2 text-sm text-red-500" role="alert">
+                  {pairError}
+                </p>
+              )}
             </div>
             <div className="space-y-2">
               {devices.length === 0 && (
