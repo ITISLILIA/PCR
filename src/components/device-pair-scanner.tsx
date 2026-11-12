@@ -108,8 +108,17 @@ export function DevicePairScanner({ onResolved }: DevicePairScannerProps) {
       return () => {
         alive = false;
       };
-    } catch {
-      setError('打开摄像头失败，请检查权限，或在下面手动输入电视上显示的地址。');
+    } catch (err) {
+      // 区分「用户拒绝/系统没授权」和「设备真的没有摄像头」，否则安卓上只看到
+      // 一句笼统的「打开摄像头失败」，根本不知道要去系统设置里开权限。
+      const name = (err as { name?: string } | null)?.name ?? '';
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        setError('没有摄像头权限。请在系统设置里允许 PCR 使用相机后重试，或在下面手动输入电视上显示的地址。');
+      } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+        setError('没有找到可用的摄像头，请在下面手动输入电视上显示的地址。');
+      } else {
+        setError('打开摄像头失败，请检查权限，或在下面手动输入电视上显示的地址。');
+      }
       stop();
     }
   }, [onResolved, stop]);
