@@ -170,6 +170,10 @@ export default function DevicesPage() {
     const tick = async () => {
       const list = await listDevices(my.id);
       if (!stopped) {
+        // 只列接收端；电视上的调试页（?receiver=1）与手机同机运行时也会把自己列出来，
+        // 那会让人误以为「设备还能控制自己」，所以连自己也一并排除。
+        // 只列接收端，且排除自己：电视上的调试页（?receiver=1，用于在同一台机器上
+        // 自我验证）会把自己注册成接收端，列出来会让人以为「设备能控制自己」。
         setDevices(list.filter((d) => d.id !== my.id && d.role === 'receiver'));
       }
     };
