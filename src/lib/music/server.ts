@@ -40,6 +40,9 @@ import {
   normalizeMusicSourceKey,
   neteaseOfficialLyric,
   neteaseOfficialSearch,
+  rememberCoverLookup,
+  coverLookupOf,
+  resolveTrackCover,
   type MusicSourceKey,
 } from './sources';
 
@@ -199,7 +202,7 @@ export async function searchMusic(params: {
   try {
     const adapter = getAdapter(source);
     const raw = await adapter.search({ keyword, page, limit });
-    const list = dedupeTracks(raw, MUSIC_SEARCH_LIMIT);
+    const list = await attachSearchCovers(dedupeTracks(raw, MUSIC_SEARCH_LIMIT));
     if (list.length > 0) {
       cacheSet(miscCache, cacheKey, list, LIST_CACHE_TTL_MS);
       return { list, source };
@@ -210,7 +213,9 @@ export async function searchMusic(params: {
 
   // 降级：网易云官方搜索（joox 搜不到时也用它兜底，避免空结果）
   try {
-    const list = dedupeTracks(await neteaseOfficialSearch(keyword, limit), MUSIC_SEARCH_LIMIT);
+    const list = await attachSearchCovers(
+      dedupeTracks(await neteaseOfficialSearch(keyword, limit), MUSIC_SEARCH_LIMIT)
+    );
     if (list.length > 0) {
       cacheSet(miscCache, cacheKey, list, LIST_CACHE_TTL_MS);
       return { list, source: 'netease', fallback: true };
@@ -290,6 +295,57 @@ async function findCrossSourceCandidates(track: Pick<MusicTrack, 'name' | 'artis
   return out;
 }
 
+/**
+ * 给搜索结果补封面与封面解析所需的记录。
+ *
+ * 背景：搜索列表常来自另一个音源（榜单是网易云的，条目只有 id + 歌名 +
+ * 一个**不能用于 song detail 的 picId**），前端拿 id 去 /api/music/cover 必然空，
+ * 于是整页都是灰块。而播放取链会跨源落到落雪，那时曲目 id 与封面都是真实的。
+ *
+ * 做法：对缺封面的条目按需跑一遍「和取链完全相同」的跨源匹配（结果走同一份
+ * 上游缓存，不额外压上游），把落雪版曲目记进 coverLookup —— /api/music/cover
+ * 优先查它，能直接把封面给前端；同时回填 picId（落雪的 picture 是完整 URL）。
+ *
+ * 只处理前 SEARCH_COVER_LIMIT 首（聚合搜索一页 50 首，全查会把首屏拖到十几秒），
+ * 其余交给前端懒加载时再补。整段失败静默：没有封面不影响搜索。
+ */
+export const SEARCH_COVER_LIMIT = 8;
+
+/**
+ * 上游 OIAPI 对没有专辑封面的歌会给一个站点 logo 占位图（h5s.kuwo.cn/.../logo.*），
+ * 用它还不如让前端显示首字母色块 —— 这里直接视为「没有封面」。
+ */
+function isPlaceholderPic(picId: string | undefined): boolean {
+  if (!picId) return true;
+  return /h5s\.kuwo\.cn\/.*logo/i.test(picId);
+}
+
+export async function attachSearchCovers(tracks: MusicTrack[]): Promise<MusicTrack[]> {
+  const need = tracks.filter((t) => isPlaceholderPic(t.picId)).slice(0, SEARCH_COVER_LIMIT);
+  // 占位 logo 一律清掉：即使匹配不到更好的，也不让前端把站点 logo 当专辑封面
+  const cleaned = tracks.map((t) => (isPlaceholderPic(t.picId) ? { ...t, picId: undefined } : t));
+  if (need.length === 0) return cleaned;
+  const resolved = new Map<string, MusicTrack>();
+  await Promise.all(
+    need.map(async (t) => {
+      try {
+        const alts = await findCrossSourceCandidates(t);
+        const alt = alts.find((a) => !isPlaceholderPic(a.picId));
+        if (!alt) return;
+        resolved.set(t.id, alt);
+        rememberCoverLookup(t.id, alt);
+      } catch {
+        /* 单个失败不影响其它曲目 */
+      }
+    })
+  );
+  if (resolved.size === 0) return cleaned;
+  return cleaned.map((t) => {
+    const alt = resolved.get(t.id);
+    return alt ? { ...t, picId: alt.picId } : t;
+  });
+}
+
 function brCandidates(br: number): number[] {
   const primary = Math.max(128, Math.min(999, Number(br) || 320));
   // 高码率常因版权降级到 128：依次尝试，避免「320 没货就报错」
@@ -338,6 +394,10 @@ export async function resolveMusicUrl(params: {
         if (!result.url) return null;
         const verdict = await probe(result.url);
         if (!verdict.ok) return null;
+        // 跨源命中时记下真实封面来源：搜索列表的 id 与它一一对应
+        if (cand.track.source !== track.source) {
+          rememberCoverLookup(track.id, cand.track);
+        }
         return {
           sourceKey: cand.track.sourceKey,
           id: track.id,

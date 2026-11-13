@@ -15,7 +15,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { cn, formatTime } from '@/lib/utils';
-import { musicApi, trackCoverUrl, coverProxyUrl, MusicApiError } from '@/lib/music/api-client';
+import {
+  musicApi,
+  trackCoverUrl,
+  coverProxyUrl,
+  MusicApiError,
+  bindCover,
+} from '@/lib/music/api-client';
 import { artworkEntries, nowPlayingMeta as normalizeNowPlaying } from '@/lib/music/now-playing-meta';
 import { useMusicPlayer } from '@/lib/music/player-store';
 import { useAppStore } from '@/lib/store';
@@ -136,6 +142,8 @@ export function MusicPlayerBar() {
   const nativeSrcRef = useRef<string | null>(null);
   /** 原生是否已经在托管队列（托管后单曲下发一律跳过） */
   const nativeQueueLiveRef = useRef(false);
+  /** 队列里逐首的 LRC 原文（下标相对已下发的连续可播段） */
+  const nativeLyricsRef = useRef<string[]>([]);
   /** 心跳日志节流：上次记录的状态与时间（详见 media-state 处理里的注释） */
   const lastLoggedStatusRef = useRef<string>('');
   const lastLoggedAtRef = useRef(0);
@@ -259,6 +267,10 @@ export function MusicPlayerBar() {
         });
         // 封面只能由服务端现取（网易云 base64(picId) 公式已全面 404）
         if (data.cover) diag('info', 'music', '封面已取', { cover: data.cover.slice(0, 60) });
+        // 把封面绑到「当前曲目 id」上：/api/music/url 可能换源返回了另一首（id 不同），
+        // 不绑的话 playTrack 换出来的新对象拿不到封面，MediaSession 与通知栏就是空的
+        if (data.cover) bindCover(useMusicPlayer.getState().track?.id ?? target.id, data.cover);
+        if (data.cover) bindCover(target.id, data.cover);
         useMusicPlayer.setState({
           src: data.url,
           expiresAt: data.expiresAt ?? null,
@@ -343,7 +355,45 @@ export function MusicPlayerBar() {
        * 专辑与封面逐首带上。原生自动连播切歌时直接用这份元数据填 MediaMetadata，
        * 通知栏 / 锁屏 / 车机 / 原子随身听在连播后也不会丢专辑名和封面。
        */
-      const items: { uri: string; title: string; artist: string; album: string; artwork?: string }[] = [];
+      /**
+       * 歌词：系统「正在播放」（锁屏、原子随身听等）只认 MediaMetadata.extras 里的
+       * 歌词串，而 MediaSession 没有独立的歌词字段。所以把 LRC 原文随队列一起下发，
+       * 原生在 onAddMediaItems 时补进 extras。
+       *
+       * 只在壳内取（web 端走自己的歌词面板，不需要这份），且串行取、每首最多等 3.5 秒：
+       * 歌词拿不到不该拖慢起播，也不该让整段队列下发失败。
+       */
+      const lyricsOf = async (i: number, seqNow: number): Promise<string> => {
+        if (!nativeMedia) return '';
+        try {
+          const r = await Promise.race([
+            musicApi.lyric(st.queue[i].track),
+            new Promise<null>((res) => setTimeout(() => res(null), 3500)),
+          ]);
+          if (queueSeqRef.current !== seqNow) return '';
+          /**
+           * 上游给的很杂：网易云是纯 LRC 文本，酷我是 [mm:ss.xx] 行，
+           * 个别源会把整段 JSON.stringify 回来。只有真 LRC（首行有时间戳）
+           * 才下发，否则宁可不给，免得系统「正在播放」里出现一坨乱码。
+           */
+          const raw = r?.lyric?.lrc;
+          if (typeof raw !== 'string') return '';
+          const text = raw.trim();
+          if (!/^\[\d{1,3}:\d{1,2}/.test(text)) return '';
+          // 单条 extras 有大小限制，正常 LRC 也就几 KB，超长截断避免 IPC 失败
+          return text.length > 20000 ? text.slice(0, 20000) : text;
+        } catch {
+          return '';
+        }
+      };
+      const items: {
+        uri: string;
+        title: string;
+        artist: string;
+        album: string;
+        artwork?: string;
+        lyrics?: string;
+      }[] = [];
       for (let i = st.index; i <= end; i++) {
         const q = st.queue[i];
         const meta = normalizeNowPlaying(q.track);
@@ -355,6 +405,15 @@ export function MusicPlayerBar() {
           artwork: coverProxyUrl(trackCoverUrl(q.track)) || undefined,
         });
       }
+      // 只给「当前这首」和下一首取歌词：整段都取会拖慢下发，而原生真正要显示的
+      // 也只有正在播的那首；切到第二首时队列会因 trackSeq 变化再走一遍本 effect。
+      for (let i = 0; i <= Math.min(1, items.length - 1); i++) {
+        items[i].lyrics = await lyricsOf(st.index + i, seq);
+      }
+      if (queueSeqRef.current !== seq) return;
+      // 歌词是异步补进 items 的，队列对象本身没变：单独写进 ref，
+      // 供「队列没变、只缺歌词」时补发一次（见下面的补发 effect）。
+      nativeLyricsRef.current = items.map((it) => it.lyrics ?? '');
       nativeSegBaseRef.current = st.index;
       nativeQueueLiveRef.current = true;
       nativeSrcRef.current = items[0]?.uri ?? nativeSrcRef.current;
@@ -370,6 +429,36 @@ export function MusicPlayerBar() {
      */
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.queue.length, state.index, state.queue[state.index]?.key, src, nativeMedia]);
+
+  /**
+   * 补发歌词：原生只在 MediaItem 建好后才有 extras，而队列 effect 里歌词是
+   * 异步取的 —— 若第一首的歌词比 media-queue 晚到，就再补发一次同样内容
+   * （只多 lyrics 字段）。原生的 setQueue 有「队列没变就跳过重建」的短路，
+   * 但只要发现当前这首缺歌词会放行一次，且会继承播放头，不会把进度打回 0。
+   */
+  useEffect(() => {
+    if (!nativeMedia) return;
+    const st = useMusicPlayer.getState();
+    if (st.queue.length === 0 || st.index < 0) return;
+    const lrc = nativeLyricsRef.current[0];
+    if (!lrc) return;
+    const cur = nativeSrcRef.current;
+    if (!cur) return;
+    const meta = normalizeNowPlaying(st.track ?? st.queue[st.index].track);
+    shellMediaQueue(
+      [
+        {
+          uri: cur,
+          title: meta.title,
+          artist: meta.artist,
+          album: meta.album,
+          artwork: coverProxyUrl(trackCoverUrl(st.track ?? st.queue[st.index].track)) || undefined,
+          lyrics: lrc,
+        },
+      ],
+      0
+    );
+  }, [nativeMedia, state.index, state.queue[state.index]?.key]);
 
   /**
    * 流式播放（边下边播）。
@@ -673,7 +762,13 @@ export function MusicPlayerBar() {
    */
   useEffect(() => {
     const meta = normalizeNowPlaying(track);
-    const art = artworkEntries(coverProxyUrl(trackCoverUrl(track)) || state.cover);
+    /**
+     * 封面优先级：store.cover（/api/music/url 现取的，最可靠）→ 本地已解析的
+     * trackCoverUrl。曾经只认 trackCoverUrl，而它依赖按 id 查 override，点歌后
+     * 换源得到的那首不在列表里 → 系统「正在播放」永远没有封面。
+     */
+    const rawCover = state.cover || trackCoverUrl(track);
+    const art = artworkEntries(coverProxyUrl(rawCover));
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       const ms = navigator.mediaSession;
       if (!track) {

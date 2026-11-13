@@ -374,7 +374,15 @@ export function shellMediaSeek(positionSeconds: number, uri?: string): void {
  * 整队列下发后由 ExoPlayer 自己顺着播，后台/息屏也不受影响。
  */
 export function shellMediaQueue(
-  items: { uri: string; title?: string; artist?: string; album?: string; artwork?: string }[],
+  items: {
+    uri: string;
+    title?: string;
+    artist?: string;
+    album?: string;
+    artwork?: string;
+    /** LRC 原文：系统锁屏 / 第三方「正在播放」的歌词都从 MediaMetadata.extras 读 */
+    lyrics?: string;
+  }[],
   index = 0,
 ): void {
   const clean = items.filter((it) => it?.uri);
@@ -387,6 +395,7 @@ export function shellMediaQueue(
     artists: clean.map((it) => it.artist ?? ''),
     albums: clean.map((it) => it.album ?? ''),
     artworks: clean.map((it) => it.artwork ?? ''),
+    lyrics: clean.map((it) => it.lyrics ?? ''),
     index: Math.max(0, Math.min(index, clean.length - 1)),
   });
 }

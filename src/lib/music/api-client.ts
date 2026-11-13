@@ -258,6 +258,17 @@ export function requestCovers(ids: (string | undefined)[], onReady?: () => void)
 
 const coverReadyListeners = new Set<() => void>();
 
+/**
+ * 预绑定封面：搜索结果与队列在点歌前就把真实封面写进了 overrides，
+ * 但 playTrack 会换成一个新曲目对象，trackCoverUrl 只认 override 的 id。
+ * 这里把当前曲目的封面提前绑到它的 id 上，UI、MediaSession 与原生通知栏
+ * 才能立刻显示封面（否则要等下一次 /api/music/cover 才有）。
+ */
+export function bindCover(id: string | undefined, url: string | undefined | null): void {
+  if (!id || !url) return;
+  coverOverrides.set(id, url);
+}
+
 /** 曲目的展示用封面（原始 URL，未代理） */
 export function trackCoverUrl(track: Pick<MusicTrack, 'picId' | 'source'> | null | undefined): string | undefined {
   // 服务端批量解析结果优先（本地公式已失效）

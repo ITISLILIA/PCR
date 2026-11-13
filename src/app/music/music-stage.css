@@ -460,69 +460,195 @@
   opacity: 0.62;
 }
 
-/* SONORA 同心环纹光场：整块舞台的"声源"焦点。
- * 宽屏放在右侧留白处（歌词已左置），窄屏居中偏上当背景。
- * 呼吸是缓慢的环境层，不声称由音频驱动——真正的频谱在 .ms-im-canvas。 */
-.ms-im-rings {
-  position: absolute;
-  z-index: 2;
-  pointer-events: none;
-  width: min(46vw, 34rem);
+/* ------------------------------------------------------------------
+ * 声源球（SONORA core）：沉浸模式右侧的那颗「声源」。
+ *
+ * 为什么重做：原来只是两个 <span> —— 一张偏心渐变的同心环底图 + 一颗实心小圆点，
+ * 两者都只做 14s 的极缓呼吸，静止时看起来就是「贴了一张灰贴纸 + 一颗黄点」，
+ * 用户反馈「就那么存在有点太丑」。
+ *
+ * 现在的做法：
+ *   · 环纹改成两枚独立旋转的锥形环（正转 / 逆转），速度不同、方向相反，
+ *     频率来自 --orb-audio（0–1，由音频分析驱动，静音时回落成缓慢呼吸）；
+ *   · 球体本体是「漫射球」——高光偏移到左上、边缘吃环境暗角、外溢一圈香槟金光晕，
+ *     再叠一层随音频脉动的呼吸；
+ *   · 外层描边 + 三条轨道线让它有「仪器」的克制感，不靠廉价霓虹；
+ *   · 单色点缀：所有颜色都从 --ms-amb-1/2/3（封面主色）与 --ms-champagne 取，
+ *     和歌词、背景同源，不会突然冒出一个不属于封面的颜色。
+ * ------------------------------------------------------------------ */
+.ms-im-orb {
+  /* 音频能量 0–1，由 js 每帧写入；静止值 = 缓慢呼吸的基准 */
+  --orb-audio: 0.18;
+  position: relative;
+  width: min(46vw, 32rem);
   aspect-ratio: 1 / 1;
-  right: 4%;
-  top: 50%;
   transform: translate3d(0, -50%, 0);
-  opacity: 0.85;
+  isolation: isolate;
 }
 
-.ms-im-rings__field {
+/* 同心环纹：两层锥形渐变，反向旋转 */
+.ms-im-orb__rings,
+.ms-im-orb__rings--alt {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background:
-    repeating-radial-gradient(
-      circle at 50% 50%,
-      rgb(var(--ms-soft-white) / 0.13) 0 1px,
-      transparent 1px 2.9%
-    ),
-    radial-gradient(circle at 50% 50%, rgb(184 163 243 / 0.16) 0%, rgb(104 82 165 / 0.1) 46%, transparent 72%);
-  mask-image: radial-gradient(circle at 50% 50%, rgb(0 0 0) 26%, rgb(0 0 0 / 0.55) 58%, transparent 78%);
-  -webkit-mask-image: radial-gradient(circle at 50% 50%, rgb(0 0 0) 26%, rgb(0 0 0 / 0.55) 58%, transparent 78%);
-  animation: ms-rings-breathe 14s ease-in-out infinite alternate;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 12deg,
+    rgb(var(--ms-soft-white) / 0.16) 12deg 13deg,
+    transparent 13deg 40deg,
+    rgb(var(--ms-amb-1) / 0.55) 40deg 41deg,
+    transparent 41deg 76deg,
+    rgb(var(--ms-soft-white) / 0.1) 76deg 77deg,
+    transparent 77deg 118deg,
+    rgb(var(--ms-amb-3) / 0.5) 118deg 119deg,
+    transparent 119deg 168deg,
+    rgb(var(--ms-soft-white) / 0.13) 168deg 169deg,
+    transparent 169deg 224deg,
+    rgb(var(--ms-amb-2) / 0.5) 224deg 225deg,
+    transparent 225deg 286deg,
+    rgb(var(--ms-soft-white) / 0.09) 286deg 287deg,
+    transparent 287deg 360deg
+  );
+  /* 只有中间一圈露出来，边缘淡出，避免出现生硬的圆形边界 */
+  mask-image: radial-gradient(
+    circle at 50% 50%,
+    transparent 0 18%,
+    rgb(0 0 0 / 0.9) 18% 34%,
+    rgb(0 0 0 / 0.55) 34% 62%,
+    transparent 74%
+  );
+  -webkit-mask-image: radial-gradient(
+    circle at 50% 50%,
+    transparent 0 18%,
+    rgb(0 0 0 / 0.9) 18% 34%,
+    rgb(0 0 0 / 0.55) 34% 62%,
+    transparent 74%
+  );
+  animation: ms-orb-spin 26s linear infinite;
+  opacity: calc(0.55 + var(--orb-audio) * 0.45);
+  filter: blur(0.4px) saturate(calc(1 + var(--orb-audio) * 0.6));
+  transition: opacity 320ms var(--ms-ease);
 }
 
-.ms-im-rings__core {
+.ms-im-orb__rings--alt {
+  inset: 9%;
+  animation: ms-orb-spin 17s linear infinite reverse;
+  opacity: calc(0.3 + var(--orb-audio) * 0.4);
+  filter: blur(2.4px);
+}
+
+@keyframes ms-orb-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 球体：漫射光，高光偏移 + 边缘暗角 = 有体积感 */
+.ms-im-orb__sphere {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 3.4rem;
-  height: 3.4rem;
-  margin: -1.7rem 0 0 -1.7rem;
+  width: 34%;
+  aspect-ratio: 1 / 1;
+  margin: -17% 0 0 -17%;
   border-radius: 50%;
-  background: radial-gradient(circle, rgb(255 233 176) 0%, rgb(211 181 111) 58%, rgb(107 82 124) 100%);
-  box-shadow: 0 0 42px rgb(var(--ms-champagne) / 0.34), 0 0 90px rgb(139 121 232 / 0.22);
-  animation: ms-rings-core 14s ease-in-out infinite alternate;
+  background:
+    radial-gradient(circle at 34% 28%, rgb(var(--ms-soft-white) / 0.95) 0%, rgb(255 233 176 / 0.9) 12%, transparent 46%),
+    radial-gradient(circle at 62% 74%, rgb(var(--ms-amb-3) / 0.75) 0%, transparent 58%),
+    radial-gradient(circle at 50% 50%, rgb(211 181 111) 0%, rgb(107 82 124) 82%, rgb(var(--ms-obsidian)) 100%);
+  box-shadow:
+    0 0 0 1px rgb(var(--ms-soft-white) / 0.16) inset,
+    0 0 34px rgb(var(--ms-champagne) / 0.42),
+    0 0 96px rgb(var(--ms-amb-1) / 0.5),
+    0 0 calc(120px + var(--orb-audio) * 90px) rgb(var(--ms-champagne) / 0.28);
+  animation: ms-orb-breathe calc(6.4s - var(--orb-audio) * 2.2s) ease-in-out infinite alternate;
 }
 
-@keyframes ms-rings-breathe {
-  from { transform: scale(0.985); opacity: 0.72; }
-  to { transform: scale(1.035); opacity: 0.95; }
+/* 高光扫过：极慢的一条斜向亮带，让球体看着「活着」但又不至于晃眼 */
+.ms-im-orb__sphere::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: linear-gradient(115deg, transparent 38%, rgb(255 255 255 / 0.22) 50%, transparent 62%);
+  mix-blend-mode: screen;
+  animation: ms-orb-sheen 9s ease-in-out infinite;
 }
 
-@keyframes ms-rings-core {
-  from { transform: scale(0.96); }
-  to { transform: scale(1.05); }
+@keyframes ms-orb-breathe {
+  from { transform: scale(0.97); filter: brightness(0.94); }
+  to   { transform: scale(calc(1.02 + var(--orb-audio) * 0.06)); filter: brightness(calc(1.02 + var(--orb-audio) * 0.12)); }
 }
 
-/* 窄屏：环纹移到上半部当背景，别和居中歌词抢地方 */
+@keyframes ms-orb-sheen {
+  0%, 100% { opacity: 0.15; transform: translate3d(-12%, -6%, 0) rotate(0deg); }
+  50%      { opacity: 0.5;  transform: translate3d(12%, 6%, 0) rotate(8deg); }
+}
+
+/* 轨道线：两圈极细的描边，给「仪器」的克制感 */
+.ms-im-orb__orbit,
+.ms-im-orb__orbit--inner {
+  position: absolute;
+  inset: 2%;
+  border-radius: 50%;
+  border: 1px solid rgb(var(--ms-soft-white) / 0.08);
+  pointer-events: none;
+}
+
+.ms-im-orb__orbit--inner {
+  inset: 15%;
+  border-color: rgb(var(--ms-amb-2) / 0.55);
+  border-style: dashed;
+  animation: ms-orb-spin 52s linear infinite;
+  opacity: 0.7;
+}
+
+@keyframes ms-orb-spin-inner {
+  to { transform: rotate(-360deg); }
+}
+
+/* 底面光晕：把球体「压」在背景上，而不是浮着 */
+.ms-im-orb__glow {
+  position: absolute;
+  left: 50%;
+  top: 58%;
+  width: 118%;
+  aspect-ratio: 1 / 0.42;
+  margin-left: -59%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 50%, rgb(var(--ms-amb-1) / 0.55) 0%, transparent 68%);
+  filter: blur(18px);
+  opacity: calc(0.5 + var(--orb-audio) * 0.4);
+  z-index: -1;
+}
+
+/* 暂停时整体减速停摆：静止画面不该还在动 */
+.ms-im-orb[data-paused="true"] .ms-im-orb__rings,
+.ms-im-orb[data-paused="true"] .ms-im-orb__rings--alt,
+.ms-im-orb[data-paused="true"] .ms-im-orb__sphere,
+.ms-im-orb[data-paused="true"] .ms-im-orb__orbit--inner {
+  animation-play-state: paused;
+}
+
+/* 窄屏：球体移到上方当背景，别和居中歌词抢地方 */
 @media (max-width: 899px) {
-  .ms-im-rings {
-    width: min(78vw, 22rem);
-    right: 50%;
+  .ms-im-orb {
+    width: min(80vw, 21rem);
+    left: 50%;
     top: 30%;
-    transform: translate3d(50%, -50%, 0);
-    opacity: 0.42;
+    transform: translate3d(-50%, -50%, 0);
+    opacity: 0.55;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-im-orb__rings,
+  .ms-im-orb__rings--alt,
+  .ms-im-orb__sphere,
+  .ms-im-orb__sphere::after,
+  .ms-im-orb__orbit--inner {
+    animation: none !important;
+  }
+  .ms-im-orb__sphere::after { opacity: 0.24; }
 }
 
 .ms-im-body {
@@ -786,7 +912,6 @@
   .ms-cover-layer--out,
   .ms-cover-layer--in,
   .ms-im-bg,
-  .ms-im-band,
   .ms-im-particle,
   .ms-im-enter,
   .ms-im-exit,

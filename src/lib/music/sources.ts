@@ -321,6 +321,8 @@ export function neteasePicUrl(picId: string, size = 300): string | null {
 const COVER_TTL_MS = 6 * 60 * 60 * 1000;
 const COVER_MAX = 800;
 const coverCache = new Map<string, { url: string | null; at: number }>();
+/** oiapi 按「歌名 歌手」回查结果的缓存（封面 + 真实曲目 id），命中与否都缓存 */
+const lookupCache = new Map<string, { value: OiapiTrack | null; expiresAt: number }>();
 
 function withSize(raw: string, size: number): string {
   if (size === 300) return raw;
@@ -333,6 +335,22 @@ function withSize(raw: string, size: number): string {
  * 为什么必须批量：搜索结果一页 30 首，逐首取封面就是 30 个上游请求，
  * 列表要等十几秒才出图，还容易触发频率限制。批量后一页一次请求。
  */
+/** 单首封面补齐：批量接口静默丢歌时逐首再问一次 */
+async function fetchNeteaseOneCover(id: string, size: number): Promise<string | null> {
+  const api =
+    'https://music.163.com/api/song/detail/?ids=' +
+    encodeURIComponent('[' + id + ']') +
+    '&appver=8.10.05';
+  const data = await upstreamJson<{ songs?: { id?: number | string; album?: { picUrl?: string } }[] }>(
+    api,
+    { headers: neteaseHeaders() },
+    6000,
+  );
+  const song = (data?.songs ?? []).find((s) => String(s?.id ?? '') === id);
+  const raw = song?.album?.picUrl;
+  return typeof raw === 'string' && raw.startsWith('http') ? withSize(raw, size) : null;
+}
+
 export async function fetchNeteaseCovers(ids: string[], size = 300): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   const need: string[] = [];
@@ -348,6 +366,8 @@ export async function fetchNeteaseCovers(ids: string[], size = 300): Promise<Rec
   // 一次最多 200 个，超出分批
   for (let i = 0; i < need.length; i += 200) {
     const chunk = need.slice(i, i + 200);
+    const got = new Map<string, string>();
+    let failed = false;
     try {
       const api =
         'https://music.163.com/api/song/detail/?ids=' +
@@ -358,20 +378,34 @@ export async function fetchNeteaseCovers(ids: string[], size = 300): Promise<Rec
         { headers: neteaseHeaders() },
         8000,
       );
-      const got = new Map<string, string>();
       for (const song of data?.songs ?? []) {
         const sid = String(song?.id ?? '');
         const raw = song?.album?.picUrl;
         if (sid && typeof raw === 'string' && raw.startsWith('http')) got.set(sid, withSize(raw, size));
       }
-      for (const id of chunk) {
-        const url = got.get(id) ?? null;
-        if (url) out[id] = url;
-        rememberCover(id, size, url);
-      }
     } catch {
-      // 整批失败：短 TTL 记失败，避免列表反复打同一个坏接口
-      for (const id of chunk) rememberCover(id, size, null, 60_000);
+      failed = true;
+    }
+    /*
+     * 网易云 song detail 对「查不到的 id」不是报错，而是静默丢歌：批量里只要混进一个
+     * 它不认识或已下架的 id，整批可能整条返回 songs:[]（实测搜索结果里的 id 全部落空，
+     * 而老 id 509781655 正常）。所以缺的那几首要单独再问一次，一次一首。
+     */
+    const missing = chunk.filter((id) => !got.has(id));
+    if (!failed && missing.length > 0 && missing.length <= 12) {
+      for (const id of missing) {
+        try {
+          const one = await fetchNeteaseOneCover(id, size);
+          if (one) got.set(id, one);
+        } catch {
+          /* 单首失败不算整批失败 */
+        }
+      }
+    }
+    for (const id of chunk) {
+      const url = got.get(id) ?? null;
+      if (url) out[id] = url;
+      rememberCover(id, size, url, url ? undefined : failed ? 60_000 : undefined);
     }
   }
   return out;
@@ -410,6 +444,11 @@ export interface MusicAdapter {
   lyric(track: Pick<MusicTrack, 'id' | 'lyricId' | 'source' | 'name' | 'artist'>): Promise<MusicLyric>;
   /** 封面地址：能给现成 URL 就直接给，否则给出待解析的 picId */
   pic(picId: string, size?: number): PicSpec;
+  /**
+   * 搜索条目没有封面时（结果是别的音源的曲目：只带 id 与歌名，不带 album/pic），
+   * 用「歌名 + 主歌手」回查本音源拿封面。拿不到返回 null，绝不抛错。
+   */
+  searchCover?(track: Pick<MusicTrack, 'name' | 'artist'>): Promise<string | null>;
 }
 
 // —— gdstudio 通道（两个音源共用取链逻辑） ——
@@ -674,6 +713,52 @@ async function oiapiSearchRaw(keyword: string, slots: number, br: string): Promi
   return out;
 }
 
+/**
+ * 用「歌名 + 歌手」在 OIAPI 回查一条曲目的完整信息（含 picture 封面、真实曲目 id）。
+ *
+ * 为什么需要：搜索结果经常来自另一个音源（比如榜单是网易云的，条目只带 id 与歌名，
+ * 没有 album / pic），而 oiapi 的 picture 是唯一可靠的封面来源。用它回查一次即可
+ * 同时补上封面与真实 id（落雪的取链本来就按关键词重查，不依赖 id）。
+ */
+export async function oiapiLookup(keyword: string, name?: string, artist?: string): Promise<OiapiTrack | null> {
+  const q = [name, artist].filter(Boolean).join(' ').trim();
+  if (!q) return null;
+  const key = 'oiapi:lookup:' + q.toLowerCase();
+  const hit = lookupCache.get(key);
+  if (hit && Date.now() <= hit.expiresAt) return hit.value;
+  let picked: OiapiTrack | null = null;
+  try {
+    const raws = await oiapiSearchRaw(q, 2, '128k');
+    const wantName = (name || '').trim().toLowerCase();
+    const wantArtist = (artist || '').trim();
+    // 先找歌名完全相同的；否则取第一条（oiapi 的相关度排序已经够好）
+    picked =
+      raws.find((r) => (r.song || '').trim().toLowerCase() === wantName) ??
+      raws.find((r) => !wantArtist || String(r.singer || '').includes(wantArtist)) ??
+      raws[0] ??
+      null;
+  } catch {
+    picked = null;
+  }
+  // 命中与否都缓存：查不到的歌不要反复打上游（60 秒后允许重试）
+  lookupCache.set(key, { value: picked, expiresAt: Date.now() + (picked ? COVER_TTL_MS : 60_000) });
+  if (lookupCache.size > 500) {
+    const first = lookupCache.keys().next();
+    if (!first.done) lookupCache.delete(first.value);
+  }
+  return picked;
+}
+
+/** 落雪封面回查：拿到 picture 就直接用 */
+async function oiapiCoverByKeyword(name: string, artist?: string): Promise<string | null> {
+  const hit = await oiapiLookup('', name, artist);
+  const pic = hit?.picture;
+  if (typeof pic !== 'string' || !/^https?:\/\//i.test(pic)) return null;
+  // oiapi 对没有专辑封面的歌会返回站点占位 logo，当作没有封面处理
+  if (/h5s\.kuwo\.cn\/.*logo/i.test(pic)) return null;
+  return pic;
+}
+
 /** br 数字 → OIAPI 档位（它只认 128k/320k/flac；flac 实际给 320 mp3，统一收敛到 320k/128k） */
 function oiapiBr(br: number): string {
   return br > 128 ? '320k' : '128k';
@@ -751,7 +836,14 @@ export const luoxueAdapter: MusicAdapter = {
   resolveUrl: ({ urlId, id, name, artist }, br) => luoxueUrl(urlId || id, br, { name, artist: artist?.[0] }),
   // 落雪本身无歌词通道 → 借溯音 OIAPI 的「酷狗歌词」按歌名+歌手搜（实测稻香/酸橙色信笺均命中）
   lyric: ({ lyricId, name, artist }) => kugcLyric(lyricId, name, artist?.[0]),
-  pic: (picId) => (picId ? { url: picId } : null),
+  /**
+   * oiapi 的 picture 一定是完整 URL（kwimg*.kuwo.cn/...）。
+   * 曾经统一写成 pic(picId) => ({picId, source})，落雪结果被送去网易云 song detail
+   * 现取，id 对不上必然返回空 —— 表现为「搜索出来的歌全是灰块没封面」。
+   */
+  pic: (picId) => (picId && /^https?:\/\//i.test(picId) ? { url: picId } : picId ? { picId, source: 'kuwo' } : null),
+  /** 搜索只给了裸 id（没有 picture）时，用「歌名 + 歌手」回查 oiapi 拿封面与真实曲目 id */
+  searchCover: ({ name, artist }) => oiapiCoverByKeyword(name, artist?.[0]),
 };
 
 export const kuwoAdapter: MusicAdapter = {
@@ -805,6 +897,59 @@ export async function fetchPicViaGd(picId: string, source: MusicSourceKey, size 
   } catch {
     return null;
   }
+}
+
+/**
+ * 搜索结果 id → 跨源匹配到的「真曲目」封面参数（picId + source）。
+ *
+ * 搜索列表里网易云的 picId 不能用于 song detail（另一个命名空间），但同一首歌
+ * 在落雪/酷我那边有真实封面。取链时我们已经匹配过一次，顺手记下来，
+ * /api/music/cover 优先用它，避免再跑一遍上游。
+ */
+const coverLookup = new Map<string, { picId: string; source: MusicSourceKey; at: number }>();
+
+/** 记录一条「搜索 id → 真实封面来源」（进程内 6 小时，最多 2000 条） */
+export function rememberCoverLookup(
+  searchId: string,
+  alt: Pick<MusicTrack, 'picId' | 'source'>,
+  ttlOverrideMs?: number
+): void {
+  if (!searchId || !alt.picId) return;
+  if (coverLookup.size >= 2000) coverLookup.clear();
+  const at = ttlOverrideMs ? Date.now() - COVER_TTL_MS + ttlOverrideMs : Date.now();
+  coverLookup.set(searchId, { picId: alt.picId, source: normalizeMusicSourceKey(alt.source), at });
+}
+
+/** 查一条搜索 id 的跨源封面来源（未命中返回 null） */
+export function coverLookupOf(
+  searchId: string
+): { picId: string; source: MusicSourceKey } | null {
+  const hit = coverLookup.get(searchId);
+  if (!hit) return null;
+  if (Date.now() - hit.at >= COVER_TTL_MS) {
+    coverLookup.delete(searchId);
+    return null;
+  }
+  return { picId: hit.picId, source: hit.source };
+}
+
+/**
+ * 带缓存的封面解析（进程内 6 小时）：/api/music/cover 批量接口用它，避免同一批
+ * 曲目被不同组件反复解析时重复打上游。
+ */
+const resolvedCoverCache = new Map<string, { url: string | null; at: number }>();
+
+export async function resolveTrackCoverCached(
+  track: Pick<MusicTrack, 'picId' | 'source'>,
+  size = 300
+): Promise<string | null> {
+  const key = (track.source || 'netease') + '|' + (track.picId || '') + '|' + size;
+  const hit = resolvedCoverCache.get(key);
+  if (hit && Date.now() - hit.at < COVER_TTL_MS) return hit.url;
+  const url = await resolveTrackCover(track, size).catch(() => null);
+  if (resolvedCoverCache.size >= COVER_MAX) resolvedCoverCache.clear();
+  resolvedCoverCache.set(key, { url, at: Date.now() });
+  return url;
 }
 
 /** 解析任意曲目的封面 URL（不抛错，拿不到返回 null） */

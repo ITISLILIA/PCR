@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchNeteaseCovers } from '@/lib/music/sources';
+import { fetchNeteaseCovers, coverLookupOf, resolveTrackCoverCached } from '@/lib/music/sources';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -24,18 +24,52 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ covers: {}, missing: [] }, { headers: { 'Cache-Control': 'no-store' } });
   }
   // 一次最多 100 个 id，避免被当成爬虫
+  /**
+   * id 不一定是纯数字：落雪 / 酷我的曲目 id 就是裸数字，但把「含字母的短 id」
+   * 也放行（历史上出现过 'MUSIC_440613' 这类前缀形式）。真正的过滤靠下面
+   * 是否存在可解析的封面来源，不做正则一刀切。
+   */
   const ids = raw
     .split(',')
     .map((s) => s.trim())
-    .filter((s) => /^\d{1,20}$/.test(s))
+    .filter((s) => /^[A-Za-z0-9_-]{1,40}$/.test(s))
     .slice(0, 100);
 
-  let covers: Record<string, string> = {};
+  const covers: Record<string, string> = {};
   let error: string | undefined;
-  try {
-    covers = await fetchNeteaseCovers(ids, size);
-  } catch {
-    error = '封面服务暂时不可用';
+
+  /**
+   * 先查「跨源封面记录」：搜索/取链时我们已经把这批 id 匹配到落雪或酷我的真曲目，
+   * 它的封面是现成 URL（kwimg*.kuwo.cn）。网易云的 song detail 对这些 id 一无所知
+   * （picId 属于另一个命名空间），不查这里就只能是灰块。
+   */
+  const rest: string[] = [];
+  await Promise.all(
+    ids.map(async (id) => {
+      const known = coverLookupOf(id);
+      if (!known) {
+        rest.push(id);
+        return;
+      }
+      try {
+        const url = await resolveTrackCoverCached(
+          { picId: known.picId, source: known.source } as Parameters<typeof resolveTrackCoverCached>[0],
+          size
+        );
+        if (url) covers[id] = url;
+        else rest.push(id);
+      } catch {
+        rest.push(id);
+      }
+    })
+  );
+
+  if (rest.length > 0) {
+    try {
+      Object.assign(covers, await fetchNeteaseCovers(rest, size));
+    } catch {
+      error = '封面服务暂时不可用';
+    }
   }
   const missing = ids.filter((id) => !covers[id]);
   return NextResponse.json(

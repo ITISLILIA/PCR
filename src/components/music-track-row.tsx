@@ -116,7 +116,12 @@ export function MusicTrackRow({
           {cover ? (
             <SmartImage url={cover} mode="proxy" alt={track.name} className="w-full h-full object-cover" />
           ) : (
-            <MusicNoteIcon className="w-4 h-4 absolute inset-0 m-auto text-faint" />
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 flex items-center justify-center text-sm font-medium text-faint select-none"
+            >
+              {(track.name || '?').trim().slice(0, 1).toUpperCase()}
+            </span>
           )}
           <span className="absolute inset-0 hidden group-hover:flex items-center justify-center bg-black/40">
             <PlayIcon className="w-4 h-4 text-white" />

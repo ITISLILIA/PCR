@@ -147,6 +147,7 @@ export function MusicFullscreen() {
   const lastSeekInputRef = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const orbRef = useRef<HTMLDivElement>(null);
   const audioLevelRef = useRef(0);
   /**
    * 封面必须订阅 store：服务端批量/取链解析出来的 cover 是异步写入 store 的，
@@ -334,6 +335,13 @@ export function MusicFullscreen() {
           root.style.setProperty('--ms-audio-level', String(level.toFixed(3)));
           root.style.setProperty('--ms-audio-int', String(intensity));
         }
+        /*
+         * 声源球（.ms-im-orb）靠 --orb-audio 决定旋转速度与光晕强度。
+         * 模拟模式下 level 是缓慢正弦，球体照样会有「呼吸」，不会变成静止贴图；
+         * 这里直接写元素变量而不是走 React state，避免每秒 60 次重渲染。
+         */
+        const orb = orbRef.current;
+        if (orb) orb.style.setProperty('--orb-audio', String(Math.max(0, Math.min(1, level)).toFixed(3)));
         // 低频波形（真实数据才有意义）
         if (analyser && !simulated) {
           const bars = 28;
@@ -447,9 +455,22 @@ export function MusicFullscreen() {
           />
         ))}
       </div>
-      <div className="ms-im-rings" aria-hidden="true">
-        <span className="ms-im-rings__field" />
-        <span className="ms-im-rings__core" />
+      {/*
+        声源球：环纹 + 漫射球体 + 轨道线。颜色全部取自封面主色（--ms-amb-*）与香槟金，
+        能量来自上面的 --orb-audio，暂停时由 data-paused 把动画停住。
+      */}
+      <div
+        ref={orbRef}
+        className="ms-im-orb"
+        data-paused={playing ? undefined : 'true'}
+        aria-hidden="true"
+      >
+        <span className="ms-im-orb__glow" />
+        <span className="ms-im-orb__orbit" />
+        <span className="ms-im-orb__orbit--inner" />
+        <span className="ms-im-orb__rings" />
+        <span className="ms-im-orb__rings ms-im-orb__rings--alt" />
+        <span className="ms-im-orb__sphere" />
       </div>
       <div className="ms-im-depth" />
 
