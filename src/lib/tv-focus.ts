@@ -27,8 +27,16 @@ export const TV_FOCUSABLE_SELECTOR = [
   '[data-tv-focusable]',
 ].join(',');
 
-/** 视为「方向导航块」的容器选择：在这些容器内部方向键只在内部移动（弹层 / 抽屉 / 列表） */
-export const TV_SCROLL_CONTAINER_SELECTOR = '[data-tv-scroll], .scrollbar-thin, [role="dialog"]';
+/**
+ * 「模态作用域」容器：打开真实弹窗（抽屉 / 确认框 / 播放器全屏层）时，
+ * 方向键只在弹窗内部移动，避免光标跑到弹窗背后的页面上。
+ *
+ * 绝不能把「横行滚动条」也算进来：顶栏 nav.tv-topbar 与各列表都带 data-tv-scroll /
+ * .scrollbar-thin，一旦当成作用域，焦点进了顶栏就再也下不去（2.0.39 实测事故：
+ * 电视上只能在导航栏里上下切，下面的卡片、按钮全部选不中）。
+ * 只有显式声明的 data-tv-scope 与 role=dialog 才收敛候选集。
+ */
+export const TV_SCROLL_CONTAINER_SELECTOR = '[data-tv-scope], [role="dialog"]';
 
 export type TvDirection = 'left' | 'right' | 'up' | 'down';
 
@@ -855,7 +863,12 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
     return inner.length > 0 ? inner : all;
   };
   const moveFocus = (kind: 'left' | 'right' | 'up' | 'down'): boolean => {
-    const list = focusablesScoped();
+    const scoped = focusablesScoped();
+    const all = focusablesNow();
+    // 作用域收敛只是「优先」：弹层里该方向没有目标时退回整页，
+    // 宁可让用户能走开，也不要出现「光标被困在一个小容器里出不来」。
+    const list = scoped.length > 0 ? scoped : all;
+    const canEscape = scoped.length > 0 && scoped.length !== all.length;
     if (list.length === 0) return false;
     // 作用域收敛后 activeElement 可能不在列表里（弹层滚动走了），此时退回首个候选
     let active = doc.activeElement as HTMLElement | null;
@@ -904,6 +917,18 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
           }
         }
         if (localBest >= 0) next = localBest;
+      }
+    }
+    if (next < 0 && canEscape) {
+      // 作用域里找不到邻居：用整页候选再算一次（弹层里最后一格按右 -> 背后页面）
+      const fullRects = rectsOf(all);
+      const fullActive = all.indexOf(list[index]);
+      if (fullActive >= 0) {
+        const picked = pickNextByGeometry(fullRects[fullActive], fullRects, kind, { fromIndex: fullActive });
+        if (picked >= 0) {
+          focusTo(all[picked], 'key');
+          return true;
+        }
       }
     }
     if (next >= 0) {

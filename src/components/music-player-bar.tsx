@@ -148,6 +148,8 @@ export function MusicPlayerBar() {
   const lastLoggedStatusRef = useRef<string>('');
   const lastLoggedAtRef = useRef(0);
   const state = useMusicPlayer();
+  /** 当前曲封面：store 解析结果优先，异步到达，effect/队列下发都读这个 ref */
+  const coverRef = useRef<string | undefined>(undefined);
   /**
    * 只有「壳自带的原生播放器」才接管出声与进度。
    * 手机安卓壳有 ExoPlayer（ShellProtocol 实现 media-*），TV 壳只是应答 ok
@@ -231,6 +233,7 @@ export function MusicPlayerBar() {
   const { track, src, playing, wanting, buffering, currentTime, duration, volume, muted, rate, mode, refresh, error } = state;
   /** 音质档位（设置页与播放条共用同一个持久化值） */
   const musicBitrate = useAppStore((s) => s.musicBitrate);
+  coverRef.current = coverProxyUrl(state.cover ?? trackCoverUrl(track)) || undefined;
 
   // 设备形态：粗指针（手机/平板）与 TV 大屏
   useEffect(() => {
@@ -402,7 +405,7 @@ export function MusicPlayerBar() {
           title: meta.title,
           artist: meta.artist,
           album: meta.album,
-          artwork: coverProxyUrl(trackCoverUrl(q.track)) || undefined,
+          artwork: (i === st.index ? coverRef.current : undefined) || coverProxyUrl(trackCoverUrl(q.track)) || undefined,
         });
       }
       // 只给「当前这首」和下一首取歌词：整段都取会拖慢下发，而原生真正要显示的
@@ -417,6 +420,15 @@ export function MusicPlayerBar() {
       nativeSegBaseRef.current = st.index;
       nativeQueueLiveRef.current = true;
       nativeSrcRef.current = items[0]?.uri ?? nativeSrcRef.current;
+      /**
+       * 暂停中不要下发队列：原生 setQueue 会 setMediaItems + prepare，
+       * 而 prepare 完成后 ExoPlayer 会按 playWhenReady 自己开播——
+       * 用户看到的就是「按了暂停又唱起来」。恢复播放时本 effect 会因 src/wanting 变化重跑。
+       */
+      if (!useMusicPlayer.getState().wanting) {
+        diag('info', 'music', '暂停中，暂不下发队列', { count: items.length });
+        return;
+      }
       shellMediaQueue(items, 0);
       diag('info', 'music', '原生队列已下发', { count: items.length, index: st.index });
     })();
@@ -440,6 +452,8 @@ export function MusicPlayerBar() {
     if (!nativeMedia) return;
     const st = useMusicPlayer.getState();
     if (st.queue.length === 0 || st.index < 0) return;
+    // 暂停中补发队列同样会 prepare 并自动开播：只在真的要放时才补
+    if (!st.wanting) return;
     const lrc = nativeLyricsRef.current[0];
     if (!lrc) return;
     const cur = nativeSrcRef.current;
@@ -459,6 +473,21 @@ export function MusicPlayerBar() {
       0
     );
   }, [nativeMedia, state.index, state.queue[state.index]?.key]);
+
+  /**
+   * 封面晚到补齐：队列下发时封面可能还没解析出来（/api/music/url 尚未返回），
+   * 原生 MediaItem 建好后不会自己回看 store。这里走 media-meta 只更新元信息，
+   * 不重建 MediaItem、不打回播放头。
+   */
+  useEffect(() => {
+    if (!nativeMedia || !isShell()) return;
+    const artwork = coverRef.current;
+    if (!artwork) return;
+    const t = useMusicPlayer.getState().track;
+    if (!t) return;
+    const meta = normalizeNowPlaying(t);
+    shellMediaMeta({ title: meta.title, artist: meta.artist, album: meta.album, artwork });
+  }, [state.cover, state.track?.id, nativeMedia]);
 
   /**
    * 流式播放（边下边播）。
@@ -638,7 +667,14 @@ export function MusicPlayerBar() {
        *   绝不能再除；也不要改用毫秒——全链路统一按秒。
        */
       // 换算集中到 media-units（原生回传即秒，绝不能除 1000），改动必须过 media-units.test.ts
-      const posSec = nativePositionSeconds(st.position);
+      const posSt = st.status;
+      const posSec = posSt === 'paused' ? undefined : nativePositionSeconds(st.position);
+      /**
+       * 暂停态**绝不写位置**。
+       * 原生暂停时可能回传 -1（未知）或缓冲被卸掉后的 0，写进去就是
+       * 「一按暂停，进度条和歌词跳回开头」，用户读成「暂停后重新播放」。
+       * 暂停期间进度就停在用户按下那一刻，恢复播放后原生会立刻回传真实位置。
+       */
       if (posSec !== undefined) patch.currentTime = posSec;
       const durSec = nativeDurationSeconds(st.duration);
       if (durSec !== undefined) patch.duration = durSec;
@@ -978,6 +1014,16 @@ export function MusicPlayerBar() {
      */
     shellKeepAwake(playing);
     if (!nativeMedia) return;
+    /**
+     * 用户意图优先于原生回传的状态。
+     * 之前只在 playing 翻转时下发；而「点暂停 → 原生缓冲未完成又自己开播」会让
+     * playing 被 media-state 重新写成 true，于是下发 media-play，声音继续。
+     * 这里改由 wanting 驱动：wanting=false 就压住原生（holdPaused 会清 playWhenReady）。
+     */
+    if (!wanting) {
+      shellMediaPause();
+      return;
+    }
     if (playing) shellMediaPlay(useMusicPlayer.getState().src ?? '', {
       title: track?.name ?? '',
       artist: track?.artist.join(' / '),
@@ -985,9 +1031,9 @@ export function MusicPlayerBar() {
       id: track?.id,
     });
     else shellMediaPause();
-    // 只在播放状态翻转时同步，进度更新不重复下发
+    // 只在意图/播放状态翻转时同步，进度更新不重复下发
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, nativeMedia]);
+  }, [playing, wanting, nativeMedia]);
 
   useEffect(() => {
     if (!nativeMedia) return;

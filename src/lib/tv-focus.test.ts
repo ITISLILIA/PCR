@@ -14,6 +14,7 @@ import {
   selfTest,
   shouldHandleInsideBlock,
   TV_LONG_PRESS_MS,
+  TV_SCROLL_CONTAINER_SELECTOR,
   TV_SEEK_STEP,
   TV_SEEK_STEP_LONG,
   tvGridColumns,
@@ -241,6 +242,20 @@ describe('TV 遥控 · 数字键与媒体键', () => {
   it('认不出的按键返回 null，不会吞掉其它按键', () => {
     expect(mapPlaybackKey('KeyA')).toBeNull();
     expect(mapPlaybackKey('F5')).toBeNull();
+  });
+});
+
+describe('作用域选择器不能被横向滚动容器污染', () => {
+  it('data-tv-scroll 与 .scrollbar-thin 不得算模态作用域', () => {
+    // 事故背景：顶栏 nav.tv-topbar 带 data-tv-scroll（为了 CSS 横向滚动），
+    // 一旦把它当「导航作用域」，焦点进了顶栏就只剩顶栏候选，下面的内容全部选不中。
+    expect(TV_SCROLL_CONTAINER_SELECTOR).not.toContain('data-tv-scroll');
+    expect(TV_SCROLL_CONTAINER_SELECTOR).not.toContain('scrollbar-thin');
+  });
+
+  it('模态容器（data-tv-scope / role=dialog）仍要收敛', () => {
+    expect(TV_SCROLL_CONTAINER_SELECTOR).toContain('data-tv-scope');
+    expect(TV_SCROLL_CONTAINER_SELECTOR).toContain('role="dialog"');
   });
 });
 

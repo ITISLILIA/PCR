@@ -147,7 +147,11 @@ export function MusicLyricView({
     const el = activeRef.current;
     const box = listRef.current;
     if (!el || !box) return;
-    const target = el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2;
+    // clientHeight 要扣掉上下留白（cinema 模式下有 padding-block），
+    // 否则当前句会被推到偏下的位置，视觉上「歌词跑到下面、上面空着」。
+    const style = typeof window === 'undefined' ? null : window.getComputedStyle(box);
+    const padT = style ? parseFloat(style.paddingTop) || 0 : 0;
+    const target = el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2 - padT;
     box.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
   }, [active, followPaused]);
 

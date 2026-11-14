@@ -662,11 +662,26 @@
 .ms-im-lyric {
   flex: 1 1 auto;
   min-height: 0;
+  /*
+   * 沉浸歌词必须「吃满」中间整块高度并在自身内部滚动。
+   * 旧写法是 align-items:center + 外层弹性居中：.ms-lyric 高度取决于内容，
+   * 行数少时整块被压成一团贴在下方（上方留白），行数多时又overflow 撑出容器。
+   * 现在改成 stretch + 让 .ms-lyric 自己撑满，内容仍靠 scrollTop 居中。
+   */
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: center;
+  height: 100%;
   padding: 0 clamp(1rem, 5vw, 4rem);
   padding-bottom: 6vh;
+  overflow: hidden;
+}
+
+/* .ms-lyric--cinema 撑满父容器，滚动定位才准确（offsetTop 相对它自己） */
+.ms-im-lyric > .ms-lyric,
+.ms-im-lyric > div > .ms-lyric {
+  height: 100%;
+  max-height: 100%;
 }
 
 /* 宽屏构图：歌词靠左六成，右侧留白交给光场（对标 SONORA 的 Row(flex 6 歌词 / flex 5 空白)）。
@@ -681,7 +696,15 @@
   .ms-lyric--cinema .ms-lyric-line { text-align: left; }
 }
 
-.ms-lyric--cinema { width: 100%; max-height: 100%; scroll-behavior: smooth; }
+.ms-lyric--cinema {
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  box-sizing: border-box;
+  scroll-behavior: smooth;
+  /* 上下留出半屏呼吸位：第一句能真正滚到正中，而不是贴着顶边 */
+  padding-block: 42vh 46vh;
+}
 
 /* 沉浸模式不要滚动条：它会在画面正中拉出一条竖直灰条，非常出戏。 */
 .ms-lyric--cinema { scrollbar-width: none; -ms-overflow-style: none; }
