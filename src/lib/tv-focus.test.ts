@@ -243,3 +243,15 @@ describe('TV 遥控 · 数字键与媒体键', () => {
     expect(mapPlaybackKey('F5')).toBeNull();
   });
 });
+
+describe('横向导航权重（右侧按钮与当前行有垂直偏移）', () => {
+  it('按右时应选中同排右侧按钮，而不是正下方的候选', () => {
+    const from = { left: 0, top: 0, right: 200, bottom: 100 };
+    // 右侧同排：有 60px 垂直偏移
+    const rightBtn = { left: 240, top: 60, right: 340, bottom: 120 };
+    // 正下方：偏移 0，但主距稍远
+    const below = { left: 0, top: 220, right: 200, bottom: 320 };
+    const idx = pickNextByGeometry(from, [from, rightBtn, below], 'right');
+    expect(idx).toBe(1);
+  });
+});

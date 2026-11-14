@@ -103,7 +103,11 @@ export function navigationScore(from: TvRect, to: TvRect, direction: TvDirection
    *
    * 重叠（同一行/列）再打八折，但不能打折到让偏移大的候选反超。
    */
-  const score = primary + secondary * 8;
+  // 左右导航额外放宽横向偏移权重：电视卡片标题高低不一、列表换行时，
+  // 同一排右侧的按钮常常有 20~80px 垂直偏移，用 8 倍权重会被正下方的候选压死，
+  // 用户看到的就是「右边明明有按钮，按右却选不中」。上下导航保持 8 倍。
+  const lateral = direction === 'left' || direction === 'right' ? 2.5 : 8;
+  const score = primary + secondary * lateral;
   return overlaps ? score * 0.8 : score;
 }
 
@@ -827,10 +831,35 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
     return true;
   };
 
-  const moveFocus = (kind: 'left' | 'right' | 'up' | 'down'): boolean => {
-    const list = focusablesNow();
-    if (list.length === 0) return false;
+  /**
+   * 焦点作用域收敛：弹层（设置抽屉、搜索下拉、确认框）打开时，
+   * 候选只取该弹层里的元素。否则方向键会把光标送到弹层背后的页面上，
+   * 用户看到的是「弹层还在，光标却跑到别处去了」。
+   */
+  const scopeOf = (el: HTMLElement | null): HTMLElement | null => {
+    let node: HTMLElement | null = el;
+    while (node && node !== doc.body) {
+      if (node.matches && node.matches(TV_SCROLL_CONTAINER_SELECTOR)) return node;
+      node = node.parentElement;
+    }
+    return null;
+  };
+
+  /** 取当前导航候选集：优先限定在活动元素所在的弹层/滚动容器内 */
+  const focusablesScoped = (): HTMLElement[] => {
     const active = doc.activeElement as HTMLElement | null;
+    const scope = active ? scopeOf(active) : null;
+    const all = focusablesNow();
+    if (!scope) return all;
+    const inner = all.filter((el) => scope.contains(el));
+    return inner.length > 0 ? inner : all;
+  };
+  const moveFocus = (kind: 'left' | 'right' | 'up' | 'down'): boolean => {
+    const list = focusablesScoped();
+    if (list.length === 0) return false;
+    // 作用域收敛后 activeElement 可能不在列表里（弹层滚动走了），此时退回首个候选
+    let active = doc.activeElement as HTMLElement | null;
+    if (active && list.indexOf(active) < 0) active = null;
     const index = active ? list.indexOf(active) : -1;
     if (index < 0) {
       focusFirstAvailable(doc, { force: true });

@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
+import { Icon } from '@/components/icon';
+import { SourceManagerDrawer } from '@/components/source-manager';
+import { getShellPlatform, isShell, shellOpenSettings } from '@/lib/shell-bridge';
 import {
   bindShellTvBack,
   getBackRouter,
@@ -33,6 +36,7 @@ export function TvFocusRoot() {
   const pathname = usePathname();
   const router = useRouter();
   const [active, setActive] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const runtimeRef = useRef<TvRuntimeHandle | null>(null);
 
   useEffect(() => {
@@ -157,7 +161,30 @@ export function TvFocusRoot() {
         >
           搜索
         </button>
+        {/* 设置入口：电视上页面原生 header 被隐藏，没有这里的按钮就再也进不去设置；
+            TV 壳再额外给一个进原生壳设置的快捷入口（服务器地址/分辨率/扫码配对）。 */}
+        <button
+          type="button"
+          data-tv-focusable
+          className="tv-topbar-item"
+          aria-label="设置"
+          onClick={() => setSettingsOpen(true)}
+        >
+          <Icon name="gear" className="w-6 h-6" />
+        </button>
+        {isShell() && getShellPlatform() === 'androidtv' && (
+          <button
+            type="button"
+            data-tv-focusable
+            className="tv-topbar-item"
+            aria-label="客户端设置"
+            onClick={() => shellOpenSettings()}
+          >
+            客户端设置
+          </button>
+        )}
       </nav>
+      <SourceManagerDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <TvRemoteHint />
     </>
   );
