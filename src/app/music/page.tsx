@@ -405,8 +405,11 @@ function MusicPageContent() {
     let cancelled = false;
     setChartLoading(true);
     setChartError(null);
+    // 榜单只支持网易云：落雪/酷我用作取链回退源，没有榜单接口。
+    // 以前这里直接传用户选中的音源，切到别的源后榜单整块空白。
+    const chartSource = 'netease' as const;
     musicApi
-      .chartTracks(chartKey, source, 50)
+      .chartTracks(chartKey, chartSource, 50)
       .then((d) => {
         if (cancelled) return;
         setChartList(d.list || []);

@@ -107,6 +107,16 @@ export function TvFocusRoot() {
     [router]
   );
 
+  // TV 模式下页面自带的 header 与电视导航条会重复：挂载时给 <html> 打上 tv-shell
+  useEffect(() => {
+    if (!active) return;
+    const root = document.documentElement;
+    root.classList.add('tv-shell');
+    return () => {
+      root.classList.remove('tv-shell');
+    };
+  }, [active]);
+
   if (!active) return null;
 
   const nav: { href: string; label: string }[] = [

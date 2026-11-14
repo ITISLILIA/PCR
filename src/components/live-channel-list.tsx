@@ -779,8 +779,10 @@ const ChannelRow = memo(function ChannelRow({
   return (
     <div data-url={channel.url}>
       {/* 不用 role="button"：行内含收藏/删除等真实按钮，嵌套 button 角色语义非法；
-          键盘操作由外层列表容器的 ↑↓ 导航提供 */}
+          但必须带 data-tv-focusable，否则电视遥控器根本选不到频道行
+          （鼠标点击在同一元素上照常生效，OK 键由 tv-focus 的 activateFocused 转成 click）。 */}
       <div
+        data-tv-focusable
         className={cn(
           'group flex items-center gap-2.5 px-2 py-2 rounded-md cursor-pointer transition-colors relative',
           active ? 'bg-accent/10' : 'hover:bg-hover',

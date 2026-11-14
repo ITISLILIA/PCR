@@ -93,9 +93,42 @@ export function navigationScore(from: TvRect, to: TvRect, direction: TvDirection
       overlaps = overlapLength(from, to, 'x') > 0;
       break;
   }
-  // 主方向距离 + 4 倍横向偏离；同一行/列再打七折
-  const score = primary + secondary * 4;
-  return overlaps ? score * 0.7 : score;
+  /**
+   * 评分：主轴距离权重 1，横向偏离权重 8。
+   *
+   * 历史：权重曾是 4 倍，电视上表现为「光标选到别的行里去」——
+   * 搜索框、横幅这类**很宽的长条**，中心点离得远，但和任意一行都有横向重叠，
+   * 于是「隔一行」的候选反而比「紧挨着的下一行」得分低。加大横向权重后，
+   * 同列/同行的元素稳赢，这也是遥控器用户的实际预期。
+   *
+   * 重叠（同一行/列）再打八折，但不能打折到让偏移大的候选反超。
+   */
+  const score = primary + secondary * 8;
+  return overlaps ? score * 0.8 : score;
+}
+
+/** 沿方向轴的距离（用于「最近的那个块」判断；不在半平面内返回 Infinity） */
+export function primaryDistance(from: TvRect, to: TvRect, direction: TvDirection): number {
+  const a = centerOf(from);
+  const b = centerOf(to);
+  switch (direction) {
+    case 'left':
+      return b.x < a.x - 1 ? a.x - b.x : Number.POSITIVE_INFINITY;
+    case 'right':
+      return b.x > a.x + 1 ? b.x - a.x : Number.POSITIVE_INFINITY;
+    case 'up':
+      return b.y < a.y - 1 ? a.y - b.y : Number.POSITIVE_INFINITY;
+    case 'down':
+    default:
+      return b.y > a.y + 1 ? b.y - a.y : Number.POSITIVE_INFINITY;
+  }
+}
+
+/** 垂直于方向轴的偏移量（同一「最近块」里挑最正对的那个） */
+export function secondaryOffset(from: TvRect, to: TvRect, direction: TvDirection): number {
+  const a = centerOf(from);
+  const b = centerOf(to);
+  return direction === 'left' || direction === 'right' ? Math.abs(b.y - a.y) : Math.abs(b.x - a.x);
 }
 
 /** 在候选集合里挑出该方向上最佳目标；全部不可达时返回 -1 */
@@ -110,6 +143,9 @@ export function pickNextByGeometry(
   let bestScore = Number.POSITIVE_INFINITY;
   for (let i = 0; i < candidates.length; i++) {
     if (i === opts.fromIndex) continue;
+    // 几何上被起点完全盖住的候选（宽长条里嵌着一个按钮）不参与方向导航，
+    // 否则站在搜索框上按「下」会被同一条横幅里的兄弟按钮吸走。
+    if (isCoveredBy(candidates[i], from)) continue;
     const score = navigationScore(from, candidates[i], direction);
     if (score < bestScore && score <= maxDistance) {
       bestScore = score;
@@ -117,6 +153,18 @@ export function pickNextByGeometry(
     }
   }
   return best;
+}
+
+/**
+ * a 是否被 b 基本包住（面积重叠超过 a 的 80%）。
+ * 用于排除「同一个视觉块里的兄弟元素」：搜索框外框 vs 输入框、横幅 vs 横幅里的按钮。
+ */
+export function isCoveredBy(a: TvRect, b: TvRect): boolean {
+  const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+  const h = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  const area = (a.right - a.left) * (a.bottom - a.top);
+  if (area <= 0) return false;
+  return (w * h) / area >= 0.8;
 }
 
 /**
@@ -192,6 +240,12 @@ export function isVisibleInViewport(el: HTMLElement, view: Window): boolean {
 export function collectFocusables(root: ParentNode, view: Window = window): HTMLElement[] {
   const nodes = Array.from(root.querySelectorAll<HTMLElement>(TV_FOCUSABLE_SELECTOR));
   return nodes.filter((el) => isFocusable(el) && isVisibleInViewport(el, view));
+}
+
+/** 读取单个元素的几何矩形 */
+export function rectOf(el: HTMLElement): TvRect {
+  const r = el.getBoundingClientRect();
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
 }
 
 /** 读取元素的几何矩形（供几何导航使用） */
@@ -305,8 +359,12 @@ html.tv-mode:has(.tv-topbar) body { padding-top: 4.75rem; }
 }
 .tv-topbar-item-active { color: #f4f7fb; background: rgba(200, 169, 106, 0.16); border-color: rgba(200, 169, 106, 0.42); }
 .tv-topbar-item-ghost { margin-left: auto; }
-/* 已经用 TV 导航条替代页面顶栏的页面：隐藏原 header，避免双导航 */
-html.tv-mode.tv-shell .tv-topbar ~ * header, html.tv-mode .tv-hide-on-tv { display: none !important; }
+/* 已经用 TV 导航条替代页面顶栏的页面：隐藏原 header，避免双导航。
+   tv-shell 由 tv-focus-root 在挂载 TV 顶栏时加到 <html> 上（此前只有 CSS 没人加，导致电视上
+   出现「顶部导航条 + 页面 header」两条导航）。 */
+html.tv-mode.tv-shell header, html.tv-mode .tv-hide-on-tv { display: none !important; }
+/* 播放页/设备页等自带头部的场合允许覆盖：给需要保留自身 header 的容器加 .tv-keep-header */
+html.tv-mode.tv-shell .tv-keep-header header { display: flex !important; }
 
 /* 片库卡片 / 详情弹层在 TV 上放大 */
 html.tv-mode .detail-modal-panel { max-width: 64rem; }
@@ -715,6 +773,60 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
 
   const focusablesNow = () => collectFocusables(doc, win);
 
+  /**
+   * 统一的「把焦点移过去」：除了 focus()，还要保证元素真的滚进可视区。
+   *
+   * 列表类页面在电视上最容易踩的坑就是「选得到但看不见」：
+   * 焦点确实移到了下面第 20 行，页面却纹丝不动，用户以为选不上。
+   * 这里分三步兜底：scrollIntoView（带顶栏偏移）→ 祖先滚动容器检查 →
+   * 滚动后仍不可见则再补一次平滑滚动。
+   */
+  const focusTo = (el: HTMLElement, reason: 'key' | 'auto') => {
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      return;
+    }
+    scrollIntoViewComfortably(el, win);
+    // 有些滚动容器（直播频道列表、搜索下拉）自带 overflow，scrollIntoView 只动它们不动页面；
+    // 再逐层检查一次，把每一层里不可见的祖先滚到位。
+    let node: HTMLElement | null = el.parentElement;
+    while (node) {
+      const style = win.getComputedStyle(node);
+      const scrollable = /(auto|scroll)/.test(style.overflowY) || /(auto|scroll)/.test(style.overflow);
+      if (scrollable && node.scrollHeight > node.clientHeight + 2) {
+        const nr = node.getBoundingClientRect();
+        const er = el.getBoundingClientRect();
+        if (er.top < nr.top || er.bottom > nr.bottom) {
+          node.scrollTop += er.top - nr.top - (nr.height - er.height) / 2;
+        }
+      }
+      node = node.parentElement;
+    }
+    // 最后再确认一次：元素若仍在可视区外（被固定层挤下去等），补一次滚动
+    if (reason === 'key' && !isVisibleInViewport(el, win)) {
+      try {
+        el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+      } catch {
+        /* 忽略 */
+      }
+    }
+  };
+
+  /** 以指定元素为起点移动焦点（输入框 blur 之后起点会变，需显式传入） */
+  const moveFocusFrom = (from: HTMLElement, kind: 'left' | 'right' | 'up' | 'down'): boolean => {
+    const list = focusablesNow().filter((el) => el !== from);
+    if (list.length === 0) return false;
+    const rect = rectOf(from);
+    if (!rect) return false;
+    const rects = rectsOf(list);
+    const next = pickNextByGeometry(rect, rects, kind, {});
+    const idx = next >= 0 ? next : fallbackLinearIndex(0, list.length, kind);
+    if (idx < 0 || idx >= list.length) return false;
+    focusTo(list[idx], 'key');
+    return true;
+  };
+
   const moveFocus = (kind: 'left' | 'right' | 'up' | 'down'): boolean => {
     const list = focusablesNow();
     if (list.length === 0) return false;
@@ -725,17 +837,54 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
       return true;
     }
     const rects = rectsOf(list);
-    const next = pickNextByGeometry(rects[index], rects, kind, { fromIndex: index });
+    /**
+     * 目标是「同方向最近的那一个视觉块」，而不是全局打分最高的那个。
+     *
+     * 电视上的老毛病：从顶部导航按「下」，因为没有中列元素，光标被拽到几百像素外
+     * 主内容里某个恰好同列的小按钮，中间那一整行被跳过；列表底部同理。
+     * 做法：先算出最近块的距离，只有「打分最优者的主距不超过最近的 2.2 倍」
+     * 才认它，否则退化为最近块内的最优候选。
+     */
+    let nearestAt = -1;
+    let nearestD = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < rects.length; i++) {
+      if (i === index) continue;
+      const d = primaryDistance(rects[index], rects[i], kind);
+      if (d < nearestD) {
+        nearestD = d;
+        nearestAt = i;
+      }
+    }
+    let next = pickNextByGeometry(rects[index], rects, kind, { fromIndex: index });
+    if (next >= 0 && nearestAt >= 0) {
+      const nextD = primaryDistance(rects[index], rects[next], kind);
+      if (nextD > nearestD * 2.2) {
+        // 只在「最近块」范围内（主距不超过最近 + 一个行高）重选，避免又跳远
+        const limit = nearestD * 1.8;
+        let localBest = -1;
+        let localBestD = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < rects.length; i++) {
+          if (i === index) continue;
+          if (isCoveredBy(rects[i], rects[index])) continue;
+          const d = primaryDistance(rects[index], rects[i], kind);
+          if (!Number.isFinite(d) || d > limit) continue;
+          const offset = secondaryOffset(rects[index], rects[i], kind);
+          if (offset < localBestD) {
+            localBestD = offset;
+            localBest = i;
+          }
+        }
+        if (localBest >= 0) next = localBest;
+      }
+    }
     if (next >= 0) {
-      list[next].focus({ preventScroll: true });
-      scrollIntoViewComfortably(list[next], win);
+      focusTo(list[next], 'key');
       return true;
     }
     // 几何上没有邻居：沿文档顺序兜底（「按了没反应」比「跳一格」更让人困惑）
     const fallback = fallbackLinearIndex(index, list.length, kind);
     if (fallback >= 0) {
-      list[fallback].focus({ preventScroll: true });
-      scrollIntoViewComfortably(list[fallback], win);
+      focusTo(list[fallback], 'key');
       return true;
     }
     return false;
@@ -745,7 +894,13 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
     if (disposed) return;
     const kind = classifyTvKey({ key: event.key, shiftKey: event.shiftKey, repeat: event.repeat });
     const target = event.target as HTMLElement | null;
-    // 输入框内只处理返回键：方向键要留给光标/软键盘
+    /**
+     * 输入框内：OK 交给系统输入法（Android TV / 各电视自带输入法都要靠原生焦点），
+     * 方向键则「先脱离输入框、再按方向正常移动」。
+     *
+     * 以前这里是「输入框内一律 return」，结果电视上光标一旦落到搜索框就再也出不来，
+     * 只能按返回键先退出搜索框——这正是用户反馈的「搜索框选中以后无法移动」。
+     */
     const typing =
       target != null &&
       (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
@@ -779,6 +934,9 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
           event.preventDefault();
           return;
         }
+      } else {
+        // 输入框里按 OK：不拦，让系统输入法弹出（编辑态由原生焦点管理）
+        return;
       }
     }
 
@@ -838,7 +996,22 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
     }
 
     if (kind === 'left' || kind === 'right' || kind === 'up' || kind === 'down') {
-      if (typing) return;
+      if (typing) {
+        // 离开输入框后再继续走方向移动：优先从输入框附近（上下）或相邻（左右）找目标
+        if (event.defaultPrevented) return;
+        const from = target;
+        if (from) {
+          try {
+            from.blur();
+          } catch {
+            /* 忽略 */
+          }
+          const movedFromInput = moveFocusFrom(from, kind);
+          event.preventDefault();
+          if (movedFromInput) return;
+        }
+        return;
+      }
       // 页面脚本若显式处理了（例如 artplayer 自带控制），不要抢键：检查 defaultPrevented
       if (event.defaultPrevented) return;
       const moved = moveFocus(kind);
