@@ -4,6 +4,7 @@ import { checkUpstreamAllowed } from '@/lib/ssrf';
 import { fetchUpstream } from '@/lib/fetch-utils';
 import { parseSearchList } from '@/lib/cms-parser';
 import { runSearchBatch } from '@/lib/source/flymusics-search';
+import { qhcysSearch } from '@/lib/source/qhcys';
 
 export const runtime = 'nodejs';
 
@@ -23,6 +24,19 @@ export async function POST(req: Request) {
   // 走它自己的 search_batch 协议测活，判定标准是「该路源是否返回结果」。
   // 之前这里只认 http(s)，导致源管理里点测活直接报「无效的源地址」——
   // 明明搜索可用，用户却以为源坏了。
+  if (url === 'qhcys:default') {
+    const start = Date.now();
+    try {
+      const list = await qhcysSearch('测试', 1, 5);
+      return NextResponse.json({ ok: true, ms: Date.now() - start, count: list.length });
+    } catch (err) {
+      return NextResponse.json({
+        ok: false,
+        ms: Date.now() - start,
+        error: err instanceof Error ? err.message : 'qhcys 源测活失败',
+      });
+    }
+  }
   if (/^flymusics:(main|backup)$/.test(url)) {
     const want = url.slice('flymusics:'.length);
     const start = Date.now();

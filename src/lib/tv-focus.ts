@@ -119,6 +119,27 @@ export function navigationScore(from: TvRect, to: TvRect, direction: TvDirection
   return overlaps ? score * 0.8 : score;
 }
 
+/**
+ * 「按上」时不让固定顶栏抢走焦点。
+ *
+ * 电视顶栏是 position:fixed 的，它的屏幕坐标恒为 y=0，
+ * 于是从内容区往上时它总是「主距离最小」的候选，
+ * 用户看到的就是「光标忽然飞到最上面」。
+ * 判定方式放在这里（而不是在 moveFocus 里过滤候选），
+ * 是因为「候选集」还需要用于左右移动，只能按方向评分排除。
+ */
+export function isInFixedTopBar(el: Element | null, view: Window = window): boolean {
+  if (!el) return false;
+  const bar = el.closest('.tv-topbar');
+  if (!bar) return false;
+  try {
+    const style = view.getComputedStyle(bar as Element);
+    return style.position === 'fixed';
+  } catch {
+    return true;
+  }
+}
+
 /** 沿方向轴的距离（用于「最近的那个块」判断；不在半平面内返回 Infinity） */
 export function primaryDistance(from: TvRect, to: TvRect, direction: TvDirection): number {
   const a = centerOf(from);
@@ -151,20 +172,45 @@ export function pickNextByGeometry(
   opts: { fromIndex?: number; maxDistance?: number } = {}
 ): number {
   const maxDistance = opts.maxDistance ?? Number.POSITIVE_INFINITY;
-  let best = -1;
-  let bestScore = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < candidates.length; i++) {
-    if (i === opts.fromIndex) continue;
-    // 几何上被起点完全盖住的候选（宽长条里嵌着一个按钮）不参与方向导航，
-    // 否则站在搜索框上按「下」会被同一条横幅里的兄弟按钮吸走。
-    if (isCoveredBy(candidates[i], from)) continue;
-    const score = navigationScore(from, candidates[i], direction);
-    if (score < bestScore && score <= maxDistance) {
-      bestScore = score;
-      best = i;
+  const vertical = direction === 'up' || direction === 'down';
+  /**
+   * 两遍挑选：先只认同排/同列的候选，没有才放宽到全部。
+   *
+   * 电视遥控的直觉是「按右就在这一行里往右走、按下就往下一行走」。
+   * 早先只靠打分，垂直偏离只是加分项，于是当前元素右侧没有同排元素时，
+   * 光标会被拉去屏幕另一端某个恰好偏右一点的按钮（实测：从卡片行按右，
+   * 光标跳到页面顶部「剧集」筛选按钮，页面还顺手滚回顶部）。
+   * 这里把「同一行/列」升级成硬条件，只有整行都没有候选时才退化为全局打分。
+   */
+  const aligned = (a: TvRect, b: TvRect): boolean => {
+    const overlap = overlapLength(a, b, vertical ? 'x' : 'y');
+    if (overlap > 0) return true;
+    const ca = centerOf(a);
+    const cb = centerOf(b);
+    const delta = vertical ? Math.abs(cb.x - ca.x) : Math.abs(cb.y - ca.y);
+    const sizeA = vertical ? a.right - a.left : a.bottom - a.top;
+    const sizeB = vertical ? b.right - b.left : b.bottom - b.top;
+    const tolerance = Math.max(24, Math.min(sizeA, sizeB) / 2);
+    return delta <= tolerance;
+  };
+  for (const sameLineOnly of [true, false]) {
+    let best = -1;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < candidates.length; i++) {
+      if (i === opts.fromIndex) continue;
+      // 几何上被起点完全盖住的候选（宽长条里嵌着一个按钮）不参与方向导航，
+      // 否则站在搜索框上按「下」会被同一条横幅里的兄弟按钮吸走。
+      if (isCoveredBy(candidates[i], from)) continue;
+      if (sameLineOnly && !aligned(from, candidates[i])) continue;
+      const score = navigationScore(from, candidates[i], direction);
+      if (score < bestScore && score <= maxDistance) {
+        bestScore = score;
+        best = i;
+      }
     }
+    if (best >= 0) return best;
   }
-  return best;
+  return -1;
 }
 
 /**
@@ -248,10 +294,32 @@ export function isVisibleInViewport(el: HTMLElement, view: Window): boolean {
   return true;
 }
 
-/** 收集当前页面上所有可参与遥控导航的元素（文档顺序，天然对应「阅读顺序」） */
-export function collectFocusables(root: ParentNode, view: Window = window): HTMLElement[] {
+/** 元素是否「已经排布在页面里」——不检查是否被滚动位置挡在视口外 */
+export function isRenderedInDocument(el: HTMLElement): boolean {
+  if (!el.isConnected) return false;
+  const rect = el.getBoundingClientRect();
+  // 祖先 display:none 时 rect 全为 0（尺寸判断 isFocusable 已做过，这里再兜一层）
+  if (rect.width === 0 && rect.height === 0) return false;
+  return true;
+}
+
+/**
+ * 收集当前页面上所有可参与遥控导航的元素（文档顺序，天然对应「阅读顺序」）。
+ *
+ * opts.includeOffscreen=true 时把「滚一下就能看到」的元素也算进来。
+ * 默认只收当前可视区内的元素，这是「列表底部/首屏底部按下再也没反应」的病根：
+ * 首屏外的下一行卡片根本不在候选集里，几何导航只能返回 -1，按键被吞。
+ */
+export function collectFocusables(
+  root: ParentNode,
+  view: Window = window,
+  opts: { includeOffscreen?: boolean } = {}
+): HTMLElement[] {
   const nodes = Array.from(root.querySelectorAll<HTMLElement>(TV_FOCUSABLE_SELECTOR));
-  return nodes.filter((el) => isFocusable(el) && isVisibleInViewport(el, view));
+  return nodes.filter((el) => {
+    if (!isFocusable(el)) return false;
+    return opts.includeOffscreen ? isRenderedInDocument(el) : isVisibleInViewport(el, view);
+  });
 }
 
 /** 读取单个元素的几何矩形 */
@@ -784,6 +852,8 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
   let disposed = false;
 
   const focusablesNow = () => collectFocusables(doc, win);
+  /** 完整候选集（含滚出可视区的元素），仅在可见候选里找不到目标时作为第二遍使用 */
+  const focusablesExpanded = () => collectFocusables(doc, win, { includeOffscreen: true });
 
   /**
    * 统一的「把焦点移过去」：除了 focus()，还要保证元素真的滚进可视区。
@@ -828,21 +898,28 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
   /** 以指定元素为起点移动焦点（输入框 blur 之后起点会变，需显式传入） */
   const moveFocusFrom = (from: HTMLElement, kind: 'left' | 'right' | 'up' | 'down'): boolean => {
     const list = focusablesNow().filter((el) => el !== from);
-    if (list.length === 0) return false;
     const rect = rectOf(from);
-    if (!rect) return false;
-    const rects = rectsOf(list);
-    const next = pickNextByGeometry(rect, rects, kind, {});
-    const idx = next >= 0 ? next : fallbackLinearIndex(0, list.length, kind);
-    if (idx < 0 || idx >= list.length) return false;
+    const next = pickNextByGeometry(rect, rectsOf(list), kind, {});
+    if (next >= 0) {
+      focusTo(list[next], 'key');
+      return true;
+    }
+    // 可见候选里没有目标（输入框贴着首屏底部时很常见）→ 第二遍带上首屏外的元素
+    const expanded = focusablesExpanded().filter((el) => el !== from);
+    const picked = pickNextByGeometry(rect, rectsOf(expanded), kind, {});
+    if (picked >= 0) {
+      focusTo(expanded[picked], 'key');
+      return true;
+    }
+    const idx = fallbackLinearIndex(0, list.length, kind);
+    if (idx < 0 || idx >= list.length) return true;
     focusTo(list[idx], 'key');
     return true;
   };
 
   /**
    * 焦点作用域收敛：弹层（设置抽屉、搜索下拉、确认框）打开时，
-   * 候选只取该弹层里的元素。否则方向键会把光标送到弹层背后的页面上，
-   * 用户看到的是「弹层还在，光标却跑到别处去了」。
+   * 候选只取该弹层里的元素。
    */
   const scopeOf = (el: HTMLElement | null): HTMLElement | null => {
     let node: HTMLElement | null = el;
@@ -853,95 +930,76 @@ export function installTvFocus(opts: TvRuntimeOptions = {}): TvRuntimeHandle {
     return null;
   };
 
-  /** 取当前导航候选集：优先限定在活动元素所在的弹层/滚动容器内 */
-  const focusablesScoped = (): HTMLElement[] => {
-    const active = doc.activeElement as HTMLElement | null;
-    const scope = active ? scopeOf(active) : null;
-    const all = focusablesNow();
-    if (!scope) return all;
-    const inner = all.filter((el) => scope.contains(el));
-    return inner.length > 0 ? inner : all;
-  };
   const moveFocus = (kind: 'left' | 'right' | 'up' | 'down'): boolean => {
-    const scoped = focusablesScoped();
-    const all = focusablesNow();
-    // 作用域收敛只是「优先」：弹层里该方向没有目标时退回整页，
-    // 宁可让用户能走开，也不要出现「光标被困在一个小容器里出不来」。
-    const list = scoped.length > 0 ? scoped : all;
-    const canEscape = scoped.length > 0 && scoped.length !== all.length;
-    if (list.length === 0) return false;
-    // 作用域收敛后 activeElement 可能不在列表里（弹层滚动走了），此时退回首个候选
-    let active = doc.activeElement as HTMLElement | null;
-    if (active && list.indexOf(active) < 0) active = null;
-    const index = active ? list.indexOf(active) : -1;
-    if (index < 0) {
+    /**
+     * 候选集只取「已排布的全部元素」，不分可见/不可见两套。
+     *
+     * 以前只用可视区内的元素，于是首屏底部的下一行卡片根本不在候选里，
+     * 按下方向键时几何导航返回 -1、按键被吞、页面也不滚。
+     * 现在把滚出视口的元素也算进来，选中后由 focusTo 负责它滚进可视区。
+     *
+     * 关键：全程只用这一套集合。中途在「可见集」和「完整集」之间切换，
+     * 会让同一个按键算出不同结果，表现为光标忽上忽下乱跳。
+     */
+    const all = focusablesExpanded();
+    if (all.length === 0) return false;
+    /**
+     * 只有「焦点确实在弹层里」时才收敛候选集。
+     * 不能拿 focusablesScoped() 与全量比大小——那个条件恒真，会把首屏外的元素悄悄剔除。
+     */
+    const activeEl = doc.activeElement as HTMLElement | null;
+    const scopeEl = activeEl ? scopeOf(activeEl) : null;
+    let list = all;
+    if (scopeEl) {
+      const inner = all.filter((el) => scopeEl.contains(el));
+      if (inner.length > 0) list = inner;
+    }
+    // 「按上」时不让固定顶栏抢走焦点：用户从内容区往上是要回上一行内容。
+    if (kind === 'up') {
+      const onBar = activeEl ? isInFixedTopBar(activeEl, win) : false;
+      if (!onBar) {
+        const noBar = list.filter((el) => !isInFixedTopBar(el, win));
+        if (noBar.length > 0) list = noBar;
+      }
+    }
+    const active = doc.activeElement as HTMLElement | null;
+    let index = active ? list.indexOf(active) : -1;
+    if (index < 0 && list !== all) {
+      list = all;
+      index = list.indexOf(active as HTMLElement);
+    }
+    if (index < 0 || !active) {
       focusFirstAvailable(doc, { force: true });
       return true;
     }
     const rects = rectsOf(list);
     /**
-     * 目标是「同方向最近的那一个视觉块」，而不是全局打分最高的那个。
+     * 直接取几何上「同排/同列最近」的那个。
      *
-     * 电视上的老毛病：从顶部导航按「下」，因为没有中列元素，光标被拽到几百像素外
-     * 主内容里某个恰好同列的小按钮，中间那一整行被跳过；列表底部同理。
-     * 做法：先算出最近块的距离，只有「打分最优者的主距不超过最近的 2.2 倍」
-     * 才认它，否则退化为最近块内的最优候选。
+     * 这里原来还有一段「最近块」启发式：先算全局最近距离 nearestD，
+     * 若最优解的主距超过它的 2.2 倍就只在 1.8 倍范围内按垂直偏移重选。
+     * 但 nearestD 会被同一张卡片里的兄弟节点（焦点环、角标、绝对定位层）拉到几像素，
+     * 于是 limit 塜缩成个位数，最后选中的是「刚好偏右 2px、却在屏幕另一头」的元素
+     * —— 用户看到的正是「按右跳到顶栏/别的行」。
+     * 同排优先已经在 pickNextByGeometry 里用两遍挑解决了，这段只会帮倒忙。
      */
-    let nearestAt = -1;
-    let nearestD = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < rects.length; i++) {
-      if (i === index) continue;
-      const d = primaryDistance(rects[index], rects[i], kind);
-      if (d < nearestD) {
-        nearestD = d;
-        nearestAt = i;
-      }
-    }
-    let next = pickNextByGeometry(rects[index], rects, kind, { fromIndex: index });
-    if (next >= 0 && nearestAt >= 0) {
-      const nextD = primaryDistance(rects[index], rects[next], kind);
-      if (nextD > nearestD * 2.2) {
-        // 只在「最近块」范围内（主距不超过最近 + 一个行高）重选，避免又跳远
-        const limit = nearestD * 1.8;
-        let localBest = -1;
-        let localBestD = Number.POSITIVE_INFINITY;
-        for (let i = 0; i < rects.length; i++) {
-          if (i === index) continue;
-          if (isCoveredBy(rects[i], rects[index])) continue;
-          const d = primaryDistance(rects[index], rects[i], kind);
-          if (!Number.isFinite(d) || d > limit) continue;
-          const offset = secondaryOffset(rects[index], rects[i], kind);
-          if (offset < localBestD) {
-            localBestD = offset;
-            localBest = i;
-          }
-        }
-        if (localBest >= 0) next = localBest;
-      }
-    }
-    if (next < 0 && canEscape) {
-      // 作用域里找不到邻居：用整页候选再算一次（弹层里最后一格按右 -> 背后页面）
-      const fullRects = rectsOf(all);
-      const fullActive = all.indexOf(list[index]);
-      if (fullActive >= 0) {
-        const picked = pickNextByGeometry(fullRects[fullActive], fullRects, kind, { fromIndex: fullActive });
-        if (picked >= 0) {
-          focusTo(all[picked], 'key');
-          return true;
-        }
-      }
-    }
+    const next = pickNextByGeometry(rects[index], rects, kind, { fromIndex: index });
     if (next >= 0) {
       focusTo(list[next], 'key');
       return true;
     }
-    // 几何上没有邻居：沿文档顺序兜底（「按了没反应」比「跳一格」更让人困惑）
+    // 几何上没有邻居时沿文档顺序兜底，但兜底目标也必须真的朝这个方向移动。
     const fallback = fallbackLinearIndex(index, list.length, kind);
-    if (fallback >= 0) {
+    if (fallback >= 0 && Number.isFinite(primaryDistance(rects[index], rects[fallback], kind))) {
       focusTo(list[fallback], 'key');
       return true;
     }
-    return false;
+    /**
+     * 真的没有下一个了：吃掉这个按键，焦点原地不动。
+     * 绝不能 return false —— 那样浏览器会接着执行默认的 Tab 焦点移动，
+     * 方向完全不可控，用户看到的就是「按右却选到上面去了」。
+     */
+    return true;
   };
 
   const onKeyDown = (event: KeyboardEvent) => {

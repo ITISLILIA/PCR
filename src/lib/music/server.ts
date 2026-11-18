@@ -41,8 +41,6 @@ import {
   neteaseOfficialLyric,
   neteaseOfficialSearch,
   rememberCoverLookup,
-  coverLookupOf,
-  resolveTrackCover,
   type MusicSourceKey,
 } from './sources';
 

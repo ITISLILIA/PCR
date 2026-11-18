@@ -3,6 +3,7 @@ import { guardRequest } from '@/lib/api-guard';
 import { cmsRequestHeaders, filterRelevantResults, filterResultsForContent, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { runSearchBatch } from '@/lib/source/flymusics-search';
+import { qhcysSearch } from '@/lib/source/qhcys';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
 
@@ -104,6 +105,35 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
     ...outcome,
     ms: Date.now() - start,
   });
+  // qhcys（www.qhcys.com → cj1nym.com）：私有签名 API，伪协议 qhcys:default
+  if (source.url.startsWith('qhcys:')) {
+    try {
+      const list = await qhcysSearch(wd, 1, 30);
+      return finish({
+        sourceKey: source.key,
+        ok: true,
+        list: list.slice(0, 30).map((v) => ({
+          sourceKey: source.key,
+          sourceName: source.name,
+          vodId: String(v.vodId ?? ''),
+          name: String(v.vodName ?? ''),
+          pic: typeof v.vodPic === 'string' ? v.vodPic : '',
+          typeName: typeof v.vodClass === 'string' ? v.vodClass : '',
+          year: typeof v.vodPubdate === 'string' ? v.vodPubdate.slice(0, 4) : '',
+          remarks: typeof v.vodRemarks === 'string' ? v.vodRemarks : '',
+          sourceUrl: source.url,
+          isAdult: source.isAdult,
+        })),
+      });
+    } catch (e) {
+      return finish({
+        sourceKey: source.key,
+        ok: false,
+        list: [],
+        error: e instanceof Error ? e.message : 'qhcys 源搜索失败',
+      });
+    }
+  }
   // 小北源（flymusics）：search_batch proof 协议已于 2026-10-30 完全跑通，
   // 直连上游搜索（open -> 三个 part 并发 proof -> poll），不再依赖本地索引兜底。
   // source.url 形如 flymusics:main / flymusics:backup，决定聚合结果里取哪一路源。

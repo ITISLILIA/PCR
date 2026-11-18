@@ -6,7 +6,7 @@ import { fetchFlyDetail } from '@/lib/source/flymusics';
 import { resolveOfficialPageToM3u8 } from '@/lib/source/jxvip6';
 import { encryptPlayPayload } from '@/lib/source/flymusics-playload';
 import { isFlyPlatform } from '@/lib/source/flymusics';
-import { extractAlignedEpisodesWithSources } from '@/lib/source/flymusics-episodes';
+import { qhcysDetail } from '@/lib/source/qhcys';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SourceConfig, VideoDetail } from '@/lib/types';
 
@@ -44,6 +44,7 @@ function parseSource(raw: string | null): SourceConfig | null {
       !obj ||
       !(
         /^flymusics:(main|backup|qq|youku|mgtv|bilibili|qiyi)$/.test(obj.url || '') ||
+        /^qhcys:default$/.test(obj.url || '') ||
         /^https?:\/\//.test(obj.url || '')
       )
     )
@@ -82,6 +83,25 @@ export async function GET(req: Request) {
     const cached = getCache<VideoDetail>(cacheKey);
     if (cached) {
       return NextResponse.json(cached);
+    }
+
+    // qhcys（www.qhcys.com）：私有签名 API + 驼峰字段，产出 m3u8 直链
+    if (source.url === 'qhcys:default') {
+      const qhCached = getCache<VideoDetail>(`qhcys:${id}`);
+      if (qhCached) return NextResponse.json(qhCached);
+      try {
+        const detail = await qhcysDetail(id, source);
+        if (!detail || detail.episodes.length === 0) {
+          return NextResponse.json({ error: '未找到播放资源（qhcys）' }, { status: 404 });
+        }
+        setCache(`qhcys:${id}`, detail, DETAIL_CACHE_TTL);
+        return NextResponse.json(detail);
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : 'qhcys 详情获取失败' },
+          { status: 502 }
+        );
+      }
     }
 
     // 小北源（flymusics 加密 MacCMS）：url 形如 flymusics:main / flymusics:backup，走专用解密通道

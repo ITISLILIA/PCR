@@ -1,5 +1,5 @@
 {
-  "$schema": "LibreTV Plus 内置番剧规则（Kazumi 格式超集）",
+  "$schema": "PCR 内置番剧规则（Kazumi 格式超集）",
   "version": "1.0.0",
   "updatedAt": "2026-10-27",
   "note": "规则来源：Predidit/KazumiRules 公开规则（giriGiriLove / moonci / sorani），已人工验证可用性并改为 LibreTV 的 {keyword} 占位符；仅在构建期内置，运行时不再拉取远端。",

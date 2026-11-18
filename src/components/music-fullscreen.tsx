@@ -377,6 +377,7 @@ export function MusicFullscreen() {
     };
     // 关键：不能依赖 segment。createMediaElementSource 对同一 audio 只能调用一次，
     // 依赖 segment 会在拖动进度条（歌词分段变化）时重建音频图 -> 抛错 + 播放中断 + canvas 闪烁。
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 见上，段切变不能重建音频图
   }, [open]);
 
   /** 提交一次 seek 并退出拖动态（幂等：重复调用只生效一次） */

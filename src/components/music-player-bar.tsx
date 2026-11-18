@@ -148,6 +148,14 @@ export function MusicPlayerBar() {
   const lastLoggedStatusRef = useRef<string>('');
   const lastLoggedAtRef = useRef(0);
   const state = useMusicPlayer();
+  /**
+   * 当前项的稳定标识（曲目 key）。
+   *
+   * 直接把它写成 `state.queue[state.index]?.key` 会触发 react-hooks 的
+   * "complex expression in the dependency array" 警告——链接器无法静态比对，
+   * 轻微换写法就可能少依赖一次、导致换歌后队列不重建。提成变量后依赖可被静态检查。
+   */
+  const currentQueueKey = state.queue[state.index]?.key;
   /** 当前曲封面：store 解析结果优先，异步到达，effect/队列下发都读这个 ref */
   const coverRef = useRef<string | undefined>(undefined);
   /**
@@ -439,8 +447,7 @@ export function MusicPlayerBar() {
      * 长度不变、下标也可能不变（例如重播第 1 首），只靠这两个值 effect 根本不会重跑，
      * 原生就一直拿着上一次的队列（用户实测：自动连播不生效）。
      */
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.queue.length, state.index, state.queue[state.index]?.key, src, nativeMedia]);
+  }, [state.queue.length, state.index, currentQueueKey, src, nativeMedia]);
 
   /**
    * 补发歌词：原生只在 MediaItem 建好后才有 extras，而队列 effect 里歌词是
@@ -472,7 +479,7 @@ export function MusicPlayerBar() {
       ],
       0
     );
-  }, [nativeMedia, state.index, state.queue[state.index]?.key]);
+  }, [nativeMedia, state.index, currentQueueKey]);
 
   /**
    * 封面晚到补齐：队列下发时封面可能还没解析出来（/api/music/url 尚未返回），
@@ -523,15 +530,24 @@ export function MusicPlayerBar() {
     }
   }, [wanting, src]);
 
-  // 音量 / 静音 / 倍速
+  /**
+   * 音量 / 静音 / 倍速。
+   *
+   * 依赖里必须带 `track`：没有曲目时组件渲染的是精简分支
+   * （`return <audio ref={audioRef} preload="auto" />`），选了歌之后才换成
+   * 带 src 的完整 audio —— 那是**另一个 DOM 节点**。只写 [volume, muted, nativeMedia]
+   * 的话这个 effect 在换节点时不会重跑，新 audio 就保持浏览器默认音量/静音态，
+   * 表现为「选了歌，进度在走但没声音」。
+   */
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     // 壳内出声的是原生播放器：Web 端音量恒为 0，否则 muted 失效时会双声道
     const shell = nativeMedia;
-    audio.volume = shell || muted ? 0 : volume;
+    const eff = shell || muted ? 0 : volume;
+    audio.volume = eff > 1 ? 1 : eff < 0 ? 0 : eff;
     audio.muted = muted || shell;
-  }, [volume, muted, nativeMedia]);
+  }, [volume, muted, nativeMedia, track, src]);
 
   useEffect(() => {
     const audio = audioRef.current;

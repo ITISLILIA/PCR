@@ -12,6 +12,7 @@
 import { create } from 'zustand';
 import type { MusicTrack } from '@/lib/types';
 import { upsertMusicHistory } from '@/lib/db';
+import { DEFAULT_VOLUME, clampVolume, parseVolumePreference } from './volume';
 import type { AggregateMeta } from './aggregate';
 import {
   buildQueue,
@@ -154,10 +155,24 @@ function writeLyricPrefs(p: LyricPrefs): void {
   }
 }
 
+/**
+ * 读取音量偏好。
+ *
+ * 坑（2026-11-16 用户实测「电视端点了歌但不播」的真根因之一）：
+ * 原先是 `const raw = Number(window.localStorage.getItem(VOLUME_KEY))`。
+ * 全新安装、从没拖过音量条时 getItem 返回 null，而 Number(null) === 0，
+ * 于是默认音量被解析成 0——歌在播、进度在走、封面在转，就是没声音。
+ * 手机壳有原生播放器（音量走系统）不暴露，电视 / 网页版必现。
+ * 解析规则与测试见 ./volume.ts。
+ */
 function readVolume(): number {
-  if (typeof window === 'undefined') return 0.8;
-  const raw = Number(window.localStorage.getItem(VOLUME_KEY));
-  return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : 0.8;
+  if (typeof window === 'undefined') return DEFAULT_VOLUME;
+  try {
+    return parseVolumePreference(window.localStorage.getItem(VOLUME_KEY));
+  } catch {
+    // 隐私模式 / 存储被禁用
+    return DEFAULT_VOLUME;
+  }
 }
 
 function readMode(): PlayMode {
@@ -258,10 +273,24 @@ export const useMusicPlayer = create<MusicPlayerState>((set, get) => ({
       // 时长以音频元数据为准（搜索结果的 duration 常为 0）
       duration: duration > 0 ? duration : s.duration,
     })),
+  /**
+   * 调音量。
+   *
+   * 1) 夹到 0..1（NaN 回落默认值，避免 <input type=range> 传进空串时音量变成 NaN，
+   *    HTMLMediaElement.volume = NaN 会直接抛 IndexSizeError 并被静默吞掉——表现为"拖了没反应"）；
+   * 2) 拖到 0 视为静音，拖回非 0 时**自动解除静音**（否则用户把音量推上去还是没声音，
+   *    电视上尤其容易卡死在这个状态：muted=true 时 audio.volume 被强制写 0）。
+   */
   setVolume: (v) => {
-    const volume = Math.max(0, Math.min(1, v));
-    if (typeof window !== 'undefined') window.localStorage.setItem(VOLUME_KEY, String(volume));
-    set({ volume, muted: volume === 0 ? true : get().muted && volume === 0 });
+    const volume = clampVolume(v);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(VOLUME_KEY, String(volume));
+      } catch {
+        /* 隐私模式忽略 */
+      }
+    }
+    set({ volume, muted: volume === 0 });
   },
   setMuted: (muted) => set({ muted }),
   setRate: (rate) => set({ rate }),

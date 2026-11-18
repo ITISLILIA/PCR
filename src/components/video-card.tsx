@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SearchResultItem, SourceConfig } from '@/lib/types';
 import { useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
@@ -108,16 +108,6 @@ export function AggregatedCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [multi, inView, group.key]);
 
-  const activate = () => {
-    if (multi) {
-      const next = !expanded;
-      setExpanded(next);
-      if (next) probe(group.items);
-    } else {
-      onOpen(group.items[0]);
-    }
-  };
-
   const singleItem = multi ? undefined : group.items[0];
   const singleKey = singleItem ? qualityKey(singleItem.sourceKey, singleItem.vodId) : undefined;
 
@@ -135,6 +125,24 @@ export function AggregatedCard({
   // 并列最高时只强调排在第一的那一行：三个源里框两个等于没有推荐
   const firstBest = sortedItems.find((item) => bestHeight > 0 && heightOf(item) === bestHeight);
   const bestKey = firstBest ? qualityKey(firstBest.sourceKey, firstBest.vodId) : undefined;
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  // 主区域点击 = 直接打开影片（用已探到画质最高的源），不再要求用户先在展开列表里二次点击。
+  // 曾经的交互是「点一下只展开来源列表」，用户（尤其电视遥控）会以为卡片点不开。
+  const recommended = firstBest ?? sortedItems[0] ?? group.items[0];
+  const openBest = () => onOpen(recommended);
+  const toggleExpanded = (next: boolean) => {
+    setExpanded(next);
+    if (next) probe(group.items);
+  };
+
+  // 电视上展开来源列表后，焦点留在「选择来源」按钮上会让人以为没反应，直接送进第一行源
+  useEffect(() => {
+    if (!expanded) return;
+    if (!document.documentElement.classList.contains('tv-mode')) return;
+    const first = panelRef.current?.querySelector<HTMLElement>('[aria-label^="使用 "]');
+    first?.focus();
+  }, [expanded]);
   // 各源集数一致时（常见：同剧多源同步更新）只在表头说一次，逐行不再重复
   const remarksList = sortedItems.map((item) => compactRemarks(item.remarks));
   const sharedRemarks =
@@ -153,12 +161,12 @@ export function AggregatedCard({
         role="button"
         tabIndex={0}
         data-tv-focusable
-        aria-expanded={multi ? expanded : undefined}
-        onClick={activate}
+        aria-label={'打开 ' + group.name + (multi ? '（' + group.items.length + ' 个来源，默认 ' + recommended.sourceName + '）' : '')}
+        onClick={openBest}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            activate();
+            openBest();
           }
         }}
       >
@@ -212,42 +220,43 @@ export function AggregatedCard({
             </div>
             <p className="text-xs text-muted line-clamp-2 mb-2">{group.remarks || '暂无介绍'}</p>
           </div>
-          <div className="flex items-center justify-between gap-1.5 mt-auto pt-1.5 border-t border-line">
-            <span className="tag bg-chip text-muted truncate max-w-[80%]">
-              {multi ? `${group.items.length} 个来源` : group.items[0].sourceName}
-            </span>
-            {multi && (
-              <span className="flex items-center gap-1 shrink-0">
-                {/* 收起态先给结论：最高画质比「N 个来源」更影响要不要点开 */}
-                {progress.best && (
-                  <span
-                    className="tag bg-accent/15 text-accent font-medium"
-                    title={
-                      progress.known < progress.total
-                        ? `已探到 / 实测的最高画质（${progress.known}/${progress.total} 个来源已有结论）`
-                        : '已探到 / 实测的最高画质'
-                    }
-                  >
-                    {progress.best}
-                  </span>
-                )}
-                <svg
-                  className={cn('w-4 h-4 text-faint transition-transform', expanded && 'rotate-180')}
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  aria-hidden
-                >
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                </svg>
-              </span>
-            )}
-          </div>
+          {!multi && (
+            <div className="flex items-center justify-between mt-auto pt-1.5 border-t border-line">
+              <span className="tag bg-chip text-muted truncate max-w-[80%]">{group.items[0].sourceName}</span>
+            </div>
+          )}
         </div>
       </div>
 
+      {/* 来源选择单独成行：主区域点击已经直接打开影片，这里只负责换一个源 */}
+      {multi && (
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-t border-line">
+          <span className="tag bg-chip text-muted truncate">{group.items.length} 个来源</span>
+          <button
+            type="button"
+            data-tv-focusable
+            aria-expanded={expanded}
+            aria-label={'选择来源（共 ' + group.items.length + ' 个）'}
+            className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted transition-colors hover:bg-hover hover:text-content focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            onClick={() => toggleExpanded(!expanded)}
+          >
+            {progress.best && <span className="tag bg-accent/15 text-accent font-medium">{progress.best}</span>}
+            <span>选源</span>
+            <svg
+              className={cn('w-3.5 h-3.5 text-faint transition-transform', expanded && 'rotate-180')}
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+              aria-hidden
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+        </div>
+      )}
+
       {multi && expanded && (
-        <div className="border-t border-line p-2.5 animate-fade-in">
+        <div ref={panelRef} className="border-t border-line p-2.5 animate-fade-in">
           <div className="flex items-baseline justify-between gap-2 mb-1.5">
             <p className="text-[10px] text-faint">
               选择来源

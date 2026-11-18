@@ -9,6 +9,18 @@ import { CLIENT_VERSION, DOWNLOAD_SITE, GITHUB_URL, compareVersion } from '@/lib
 /** 更新公告：有新版本时这里加一条。checkedAt 是该版本发布日期。 */
 const RELEASES: { version: string; date: string; notes: string[]; downloadUrl?: string }[] = [
   {
+    version: '2.0.42',
+    date: '2026-11-18',
+    notes: [
+      '新增「青禾影视」点播源，破解其私有签名接口并接入搜索 / 详情 / 取链全链路',
+      '修复电视端点了歌没声音：首次安装音量默认被读成 0，现默认 80% 且从 0 拖回可自动解除静音',
+      '电视遥控方向键不再乱跳：焦点按同排优先 + 主轴重叠选取，去掉「最近块」启发式',
+      '搜索结果影片卡片点击可直接打开播放，选源改为独立按钮',
+      'Windows / macOS 桌面包内残留的旧品牌统一为 PCR',
+    ],
+    downloadUrl: DOWNLOAD_SITE,
+  },
+  {
     version: '2.0.6',
     date: '2026-10-31',
     notes: [

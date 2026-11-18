@@ -8,9 +8,13 @@
  *   种子 = 'xb_cloud_video_2024'（XOR 混淆存储）
  *   keyAes  = SHA256(seed + "|aes")
  *   keyHmac = SHA256(seed + "|hmac")
- *   E = [ver=2] + ts8(now) + iv(16) + [padLen] + padding + AES-256-CBC(JSON, keyAes, iv)
+ *   E   = [ver=2] + ts8(now) + iv(16) + [padLen] + padding + AES-256-CBC(JSON, keyAes, iv)
  *   MAC = HMAC-SHA256(E, keyHmac)
- *   out = base32( r(16) + XOR(E + MAC, SHA256(SHA256(seed+"|mix|") + r)) )
+ *   掩码 = SHA256( utf8(seed+"|mix|") 拼接 r )   ← 只 hash 一次
+ *   out = base32( r(16) + XOR(E + MAC, 掩码) )
+ *
+ * 最易踩的坑：掩码是「字节拼接后 hash 一次」，不是 SHA256(SHA256(seed|mix|) + r)。
+ * 二次哈希会让 XOR 掩码全错，tyjxbox 解包失败——页面不报错，只是永远不发起解析请求。
  */
 import { createHash, createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 
@@ -20,32 +24,14 @@ const ALPHA = 'abcdefghijklmnopqrstuvwxyz234567';
 
 const keyAes = createHash('sha256').update(SEED + '|aes').digest();
 const keyHmac = createHash('sha256').update(SEED + '|hmac').digest();
-const keyRandom = createHash('sha256').update(SEED + '|random').digest();
 
-function b64wordsToBytes(wordArray: { words: number[]; sigBytes: number }) {
-  // CryptoJS WordArray: { words: [int32...], sigBytes }
-  const out = [];
-  const words = wordArray.words, sig = wordArray.sigBytes;
-  for (let n = 0; n < sig; n++) out.push((words[n >>> 2] >>> (24 - (n % 4) * 8)) & 255);
-  return Buffer.from(out);
+function xor(a: number[] | Buffer, b: number[] | Buffer) {
+  return Buffer.from(Array.from(a, (x, i) => x ^ (b as number[])[i % b.length]));
 }
-function bytesToWords(buf: Buffer): { words: number[]; sigBytes: number } {
-  const words: number[] = [];
-  for (let i = 0; i < buf.length; i++) {
-    words[i >>> 2] = (words[i >>> 2] || 0) | (buf[i] << (24 - (i % 4) * 8));
-  }
-  return { words, sigBytes: buf.length };
-}
-// 简化：直接用原生 crypto 实现 HMAC-SHA256(base64words(E), u) —— CryptoJS 的 HmacSHA256(msg, key)
-// msg 是 bytes（wordarray 转换后），key 是 u。等价于 HMAC-SHA256(E_bytes, u)。
-
-function xor(a: number[] | Buffer, b: number[] | Buffer) { return Buffer.from(a.map((x, i) => x ^ b[i % b.length])); }
 
 /**
- * m(r) —— 官方：var t = Utf8.parse(i+"|mix|"); t.concat(p(e)); return h(SHA256(t))
+ * 官方 m(r)：var t = Utf8.parse(i+"|mix|"); t.concat(p(e)); return h(SHA256(t))
  * 即 SHA256( utf8(seed+"|mix|") 的字节 拼接 r 的字节 )，只 hash 一次。
- * 此前误实现成 SHA256(SHA256(seed+"|mix|") + r)（hash 两次），导致 XOR 掩码错误、
- * tyjxbox 解不开载荷（页面正常但零解析请求 + 播放失败）。
  */
 function mixHash(r: Buffer): Buffer {
   return createHash('sha256').update(Buffer.concat([Buffer.from(SEED + '|mix|', 'utf8'), r])).digest();
@@ -53,63 +39,81 @@ function mixHash(r: Buffer): Buffer {
 
 function ts8(t: number): Buffer {
   const big = BigInt(t);
-  const hi = Number(big >> 32n), lo = Number(big & 0xffffffffn);
-  return Buffer.from([(hi>>>24)&255,(hi>>>16)&255,(hi>>>8)&255,hi&255,(lo>>>24)&255,(lo>>>16)&255,(lo>>>8)&255,lo&255]);
+  const hi = Number(big >> 32n);
+  const lo = Number(big & 0xffffffffn);
+  return Buffer.from([
+    (hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255,
+    (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255,
+  ]);
 }
 
 function b32enc(buf: Buffer): string {
-  let out = '', r = 0, n = 0;
-  for (const byte of buf) { r = (r << 8) | byte; n += 8; while (n >= 5) { n -= 5; out += ALPHA[(r >>> n) & 31]; } r &= n ? ((1 << n) - 1) : 0; }
+  let out = '';
+  let r = 0;
+  let n = 0;
+  for (const byte of buf) {
+    r = (r << 8) | byte;
+    n += 8;
+    while (n >= 5) {
+      n -= 5;
+      out += ALPHA[(r >>> n) & 31];
+    }
+    r &= n ? (1 << n) - 1 : 0;
+  }
   if (n > 0) out += ALPHA[(r << (5 - n)) & 31];
   return out;
 }
 
+function b32dec(str: string): Buffer {
+  const bytes: number[] = [];
+  let r = 0;
+  let n = 0;
+  for (const ch of str) {
+    const a = ALPHA.indexOf(ch);
+    if (a < 0) throw new Error('bad char');
+    r = (r << 5) | a;
+    n += 5;
+    if (n >= 8) {
+      n -= 8;
+      bytes.push((r >>> n) & 255);
+      r &= n ? (1 << n) - 1 : 0;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+/** 生成 tyjxbox 的 `v2.<payload>` 载荷（不含前缀，调用方自行拼 `v2.`） */
 export function encryptPlayPayload(obj: unknown): string {
   const t = Date.now();
-  const r = randomBytes(16);       // h(y(16)) — y 是随机源，h 是 words→bytes；结果 16 字节随机
-  const iv = randomBytes(16);      // i = y(16)
+  const r = randomBytes(16); // h(y(16))
+  const iv = randomBytes(16); // i = y(16)
   const o = randomBytes(32);
-  const padLen = 8 + o[0] % 24;
-  const f = o.slice(1, 1 + padLen);
+  const padLen = 8 + (o[0] % 24);
+  const f = o.subarray(1, 1 + padLen);
   const g = Buffer.from(JSON.stringify(obj), 'utf8');
   const cipher = createCipheriv('aes-256-cbc', keyAes, iv);
   const ct = Buffer.concat([cipher.update(g), cipher.final()]);
-  // h(C.ciphertext) —— CryptoJS ciphertext WordArray → bytes，即 ct 本身
   const E = Buffer.concat([Buffer.from([VERSION]), ts8(t), iv, Buffer.from([padLen]), f, ct]);
-  // S = h(n.HmacSHA256(p(E), u)) —— p(E) 是 bytes→WordArray，HmacSHA256(msg=E, key=u)，h() 转换无变化
-  const mac = (() => {
-    // CryptoJS.HmacSHA256(p(E), u) — node 等价
-    const c = createHmac('sha256', keyHmac).update(E).digest();
-    return c;
-  })();
-  const T = Buffer.concat([E, mac]);
-  const b = Buffer.from(xor(Array.from(T), Array.from(mixHash(r))));
-  return b32enc(Buffer.concat([r, b]));
+  const mac = createHmac('sha256', keyHmac).update(E).digest();
+  const body = Buffer.from(xor(Buffer.concat([E, mac]), mixHash(r)));
+  return b32enc(Buffer.concat([r, body]));
 }
 
-// 自测：解密回环
-export function decryptPlayPayload(str: string) {
-  const ALPHA_DEC = ALPHA;
-  const bytes: number[] = []; let r = 0, n = 0;
-  for (const ch of str) {
-    const a = ALPHA_DEC.indexOf(ch);
-    if (a < 0) throw new Error('bad char');
-    r = (r << 5) | a; n += 5;
-    if (n >= 8) { n -= 8; bytes.push((r >>> n) & 255); r &= n ? ((1 << n) - 1) : 0; }
-  }
-  const buf = Buffer.from(bytes);
-  const r16 = buf.slice(0, 16);
-  const body = Buffer.from(xor(Array.from(buf.slice(16)), Array.from(mixHash(r16))));
-  const iv = body.slice(1, 17);       // E = [ver(1)] + ts8(8) + s(16=iv) + padLen(1) + f + ct
-  // 等等 E 结构：[a]=1, ts8=8, s=16, [l]=1, f=padLen, ct
-  const ver = body[0];
-  const ts = body.slice(1, 9);
-  const ivb = body.slice(9, 25);
+/**
+ * 自测用：把载荷解回对象。
+ *
+ * 生产链路不需要它，但它让算法可以被单测钉住
+ * （见 flymusics-playload.test.ts）——这层算法错过一次，症状是
+ * 「播放器页面能打开、但零解析请求、播放失败」，从外部极难定位。
+ */
+export function decryptPlayPayload(str: string): unknown {
+  const buf = b32dec(str);
+  const r16 = buf.subarray(0, 16);
+  const body = Buffer.from(xor(buf.subarray(16), mixHash(r16)));
+  const iv = body.subarray(9, 25);
   const padLen = body[25];
-  const f = body.slice(26, 26 + padLen);
-  const ct = body.slice(26 + padLen, body.length - 32);
-  const mac = body.slice(body.length - 32);
-  const decipher = createDecipheriv('aes-256-cbc', keyAes, ivb);
+  const ct = body.subarray(26 + padLen, body.length - 32);
+  const decipher = createDecipheriv('aes-256-cbc', keyAes, iv);
   const g = Buffer.concat([decipher.update(ct), decipher.final()]);
   return JSON.parse(g.toString('utf8'));
 }
