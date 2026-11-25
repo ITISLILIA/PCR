@@ -25,6 +25,7 @@ import type { LyricSyncMode } from '@/lib/music/lrc-parse';
 import type { LyricSegment } from '@/lib/music/lrc-parse';
 import {
   ChevronDownIcon,
+  ExpandIcon,
   ListLoopIcon,
   MuteIcon,
   NextIcon,
@@ -40,6 +41,35 @@ import {
 const IDLE_MS = 3200;
 /** 沉浸模式转场时长（ms） */
 const TRANSITION_MS = 760;
+
+/** 可视化偏好（与 music-visualizer 通过宿主 data-* 属性通信） */
+type VizMode = 'bars' | 'ring';
+type VizTheme = 'champagne' | 'amber' | 'cool';
+interface VizPrefs { mode: VizMode; theme: VizTheme; gain: number }
+const VIZ_STORAGE_KEY = 'ms-visualizer-prefs';
+const DEFAULT_VIZ_PREFS: VizPrefs = { mode: 'bars', theme: 'champagne', gain: 1 };
+
+function loadVizPrefs(): VizPrefs {
+  if (typeof window === 'undefined') return DEFAULT_VIZ_PREFS;
+  try {
+    const raw = window.localStorage.getItem(VIZ_STORAGE_KEY);
+    if (!raw) return DEFAULT_VIZ_PREFS;
+    const parsed = JSON.parse(raw) as Partial<VizPrefs>;
+    return {
+      mode: parsed.mode === 'ring' ? 'ring' : 'bars',
+      theme: parsed.theme === 'amber' || parsed.theme === 'cool' ? parsed.theme : 'champagne',
+      gain: typeof parsed.gain === 'number' && Number.isFinite(parsed.gain)
+        ? Math.min(2.4, Math.max(0.6, parsed.gain))
+        : 1,
+    };
+  } catch {
+    return DEFAULT_VIZ_PREFS;
+  }
+}
+
+function saveVizPrefs(prefs: VizPrefs) {
+  try { window.localStorage.setItem(VIZ_STORAGE_KEY, JSON.stringify(prefs)); } catch { /* 隐私模式忽略 */ }
+}
 
 /**
  * 共享音频分析图：同一个 <audio> 元素只能 createMediaElementSource 一次。
@@ -146,6 +176,10 @@ export function MusicFullscreen() {
   const [syncMode, setSyncMode] = useState<LyricSyncMode>('plain');
   const [strongScrim, setStrongScrim] = useState(false);
   const [audioReactive, setAudioReactive] = useState(false);
+  /** 可视化偏好 + 全屏（底部控制栏驱动，写进 viz host 的 data-*） */
+  const [vizPrefs, setVizPrefs] = useState<VizPrefs>(loadVizPrefs);
+  const [vizFullscreen, setVizFullscreen] = useState(false);
+  const vizHostRef = useRef<HTMLDivElement>(null);
 
   /**
    * 沉浸页进度条拖动本地值：拖动期间不被原生进度回滚，松手才真正 seek。
@@ -283,6 +317,21 @@ export function MusicFullscreen() {
     window.addEventListener('resize', check);
     return () => window.removeEventListener('resize', check);
   }, [open]);
+
+  useEffect(() => { saveVizPrefs(vizPrefs); }, [vizPrefs]);
+
+  useEffect(() => {
+    const onChange = () => setVizFullscreen(document.fullscreenElement === vizHostRef.current);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  const toggleVizFullscreen = useCallback(() => {
+    const host = vizHostRef.current;
+    if (!host) return;
+    if (document.fullscreenElement === host) void document.exitFullscreen().catch(() => {});
+    else void host.requestFullscreen?.().catch(() => {});
+  }, []);
 
   // segment 用 ref 传递，避免音频图因歌词分段变化而重建
   const segmentRef = useRef(segment);
@@ -485,9 +534,14 @@ export function MusicFullscreen() {
         频谱来自上面的 analyser；暂停由 data-paused 定格，跨域回落的模拟模式由 data-simulated 标注。
       */}
       <div
+        ref={vizHostRef}
         className="ms-im-viz-host"
+        data-mode={vizPrefs.mode}
+        data-theme={vizPrefs.theme}
+        data-gain={vizPrefs.gain}
         data-paused={playing ? undefined : 'true'}
         data-simulated={audioReactive ? undefined : 'true'}
+        data-fullscreen={vizFullscreen ? 'true' : undefined}
       >
         <MusicVisualizer />
       </div>
@@ -630,6 +684,45 @@ export function MusicFullscreen() {
           <p className="mt-2 text-center text-[11px] opacity-40">
             歌词同步：{syncModeLabel(syncMode)} · 环境色：{ambient.name}
           </p>
+          {/* 律动设置并入底部栏：跟随控制层空闲自动隐藏，不另起悬浮面板 */}
+          <div className="ms-im-vizcontrols" role="group" aria-label="可视化设置">
+            <button type="button" className="ms-btn" data-tv-focusable
+              data-active={vizPrefs.mode === 'bars' ? 'true' : undefined}
+              onClick={() => setVizPrefs((p) => ({ ...p, mode: 'bars' }))}
+              aria-label="条形频谱" title="条形频谱">条形</button>
+            <button type="button" className="ms-btn" data-tv-focusable
+              data-active={vizPrefs.mode === 'ring' ? 'true' : undefined}
+              onClick={() => setVizPrefs((p) => ({ ...p, mode: 'ring' }))}
+              aria-label="环形频谱" title="环形频谱">环形</button>
+            <span className="ms-im-vizcontrols__sep" aria-hidden>·</span>
+            <button type="button" className="ms-btn" data-tv-focusable
+              data-active={vizPrefs.theme === 'champagne' ? 'true' : undefined}
+              onClick={() => setVizPrefs((p) => ({ ...p, theme: 'champagne' }))}
+              aria-label="香槟金主题" title="香槟金">香槟</button>
+            <button type="button" className="ms-btn" data-tv-focusable
+              data-active={vizPrefs.theme === 'amber' ? 'true' : undefined}
+              onClick={() => setVizPrefs((p) => ({ ...p, theme: 'amber' }))}
+              aria-label="琥珀主题" title="琥珀">琥珀</button>
+            <button type="button" className="ms-btn" data-tv-focusable
+              data-active={vizPrefs.theme === 'cool' ? 'true' : undefined}
+              onClick={() => setVizPrefs((p) => ({ ...p, theme: 'cool' }))}
+              aria-label="冷蓝主题" title="冷蓝">冷蓝</button>
+            <span className="ms-im-vizcontrols__sep" aria-hidden>·</span>
+            <label className="ms-im-vizcontrols__gain" title="灵敏度">
+              <span className="opacity-60">灵敏度</span>
+              <input type="range" min={0.6} max={2.4} step={0.1} value={vizPrefs.gain}
+                aria-label="可视化灵敏度" data-tv-focusable
+                onChange={(e) => setVizPrefs((p) => ({ ...p, gain: Number(e.target.value) }))}
+                className="ms-range w-20" />
+              <span className="tabular-nums opacity-60">{vizPrefs.gain.toFixed(1)}x</span>
+            </label>
+            <button type="button" className="ms-btn ms-btn--icon" data-tv-focusable
+              onClick={toggleVizFullscreen}
+              aria-label={vizFullscreen ? '退出可视化全屏' : '可视化全屏'}
+              title={vizFullscreen ? '退出可视化全屏' : '可视化全屏'}>
+              <ExpandIcon className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </div>
     </div>

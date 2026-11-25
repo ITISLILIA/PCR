@@ -457,8 +457,8 @@
  * 背景元素，整体压低不透明度；颜色只取 --ms-* 与封面派生色，不引入新色板。
  * ------------------------------------------------------------------ */
 .ms-im-viz-host {
-  /* 必须高于 .ms-im-body(z-index:10)：否则整块被歌词层盖住，
-     hover / 触屏点按 / 遥控聚焦都到不了，入口按钮永远唤不出控件。 */
+  /* 纯背景可视化：高于歌词背景层绘制，但整块不接收指针，歌词滚动/点击不受影响。
+     控件已并入底部控制栏，不再需要 hover 唤出或入口按钮。 */
   position: absolute;
   z-index: 12;
   top: 50%;
@@ -466,15 +466,8 @@
   width: min(34vw, 24rem);
   aspect-ratio: 1 / 1;
   transform: translate3d(0, -50%, 0);
-  /* 触屏默认穿透：宿主整块不拦截歌词区域的滚动/点击/长按。
-     只有入口按钮（auto）与显示中的控件面板（auto）接收指针。 */
   pointer-events: none;
   isolation: isolate;
-}
-
-/* 桌面有真实 hover：恢复宿主 auto 以支持 hover 唤出；触屏(hover:none)不吃指针 */
-@media (hover: hover) {
-  .ms-im-viz-host { pointer-events: auto; }
 }
 
 .ms-viz {
@@ -486,9 +479,6 @@
   transition: opacity 280ms var(--ms-ease);
 }
 
-.ms-viz:hover,
-.ms-viz:focus-within { opacity: 1; }
-
 .ms-viz__canvas {
   display: block;
   width: 100%;
@@ -498,117 +488,6 @@
   /* 纯绘制层，绝不接收指针事件：不挡歌词滚动/点击 */
   pointer-events: none;
 }
-
-/* 常驻入口按钮：可视化区右上角，低调但可命中；高于歌词层 */
-.ms-viz__entry {
-  position: absolute;
-  z-index: 13;
-  pointer-events: auto;
-  top: 0.25rem;
-  right: 0.25rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  padding: 0;
-  border-radius: 0.5rem;
-  border: 1px solid rgb(var(--ms-soft-white) / 0.16);
-  background: rgb(var(--ms-graphite) / 0.8);
-  color: rgb(var(--ms-champagne) / 0.8);
-  cursor: pointer;
-  opacity: 0.72;
-  transition: opacity var(--ms-dur-micro) var(--ms-ease), color var(--ms-dur-micro) var(--ms-ease), border-color var(--ms-dur-micro) var(--ms-ease);
-}
-
-.ms-viz__entry:hover,
-.ms-viz__entry:focus-visible { opacity: 1; color: rgb(var(--ms-champagne)); }
-.ms-viz__entry:focus-visible { outline: 2px solid rgb(var(--ms-champagne) / 0.7); outline-offset: 1px; }
-
-/* 控件默认隐藏，交互时唤出，避免常驻遮挡画面 */
-.ms-viz__controls {
-  position: absolute;
-  z-index: 14;
-  left: 50%;
-  bottom: 0.5rem;
-  transform: translate3d(-50%, 6px, 0);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.375rem 0.5rem;
-  max-width: calc(100% - 0.5rem);
-  padding: 0.4rem 0.6rem;
-  border-radius: 0.75rem;
-  border: 1px solid rgb(var(--ms-soft-white) / 0.1);
-  background: rgb(var(--ms-graphite) / 0.88);
-  backdrop-filter: blur(10px);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--ms-dur-micro) var(--ms-ease), transform var(--ms-dur-micro) var(--ms-ease);
-}
-
-.ms-viz__controls[data-visible="true"] {
-  opacity: 1;
-  transform: translate3d(-50%, 0, 0);
-  pointer-events: auto;
-}
-
-.ms-viz__row {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
-}
-
-.ms-viz__btn {
-  appearance: none;
-  border: 1px solid rgb(var(--ms-soft-white) / 0.14);
-  border-radius: 0.4rem;
-  background: rgb(var(--ms-soft-white) / 0.04);
-  color: rgb(var(--ms-soft-white) / 0.68);
-  font-size: 0.6875rem;
-  line-height: 1;
-  padding: 0.3rem 0.45rem;
-  cursor: pointer;
-  transition: color var(--ms-dur-micro) var(--ms-ease), border-color var(--ms-dur-micro) var(--ms-ease), background var(--ms-dur-micro) var(--ms-ease);
-}
-
-.ms-viz__btn:hover { color: rgb(var(--ms-soft-white)); background: rgb(var(--ms-soft-white) / 0.09); }
-.ms-viz__btn[data-active="true"] {
-  color: rgb(var(--ms-champagne));
-  border-color: rgb(var(--ms-champagne) / 0.6);
-  background: rgb(var(--ms-champagne) / 0.1);
-}
-.ms-viz__btn:focus-visible { outline: 2px solid rgb(var(--ms-champagne) / 0.7); outline-offset: 1px; }
-
-.ms-viz__gain { gap: 0.35rem; color: rgb(var(--ms-soft-white) / 0.6); font-size: 0.6875rem; }
-.ms-viz__gain input[type="range"] {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 5rem;
-  height: 3px;
-  border-radius: 999px;
-  background: rgb(var(--ms-soft-white) / 0.2);
-  cursor: pointer;
-}
-.ms-viz__gain input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-  background: rgb(var(--ms-champagne));
-  border: none;
-}
-.ms-viz__gain input[type="range"]::-moz-range-thumb {
-  width: 10px;
-  height: 10px;
-  border: none;
-  border-radius: 999px;
-  background: rgb(var(--ms-champagne));
-}
-.ms-viz__gain-value { min-width: 2.2rem; text-align: right; color: rgb(var(--ms-champagne) / 0.8); }
-.ms-viz__fullscreen { display: inline-flex; align-items: center; justify-content: center; }
 
 /* 暂停：画面定格（组件内部停止 rAF），控件仍可操作 */
 .ms-im-viz-host[data-paused="true"] .ms-viz { opacity: 0.62; }
@@ -627,11 +506,9 @@
 /* 全屏：可视化铺满屏幕，控件移到顶部居中 */
 .ms-viz[data-fullscreen="true"] { width: 100vw; height: 100vh; border-radius: 0; background: rgb(var(--ms-obsidian)); opacity: 1; }
 .ms-viz[data-fullscreen="true"] .ms-viz__canvas { border-radius: 0; }
-.ms-viz[data-fullscreen="true"] .ms-viz__controls { bottom: auto; top: 1rem; }
 
 @media (prefers-reduced-motion: reduce) {
-  .ms-viz,
-  .ms-viz__controls { transition-duration: 1ms !important; }
+  .ms-viz { transition-duration: 1ms !important; }
 }
 
 .ms-im-body {
@@ -750,6 +627,13 @@
 .ms-im-controls {
   position: relative;
   z-index: 20;
+  /* 与 .ms-panel 同一套 xmusic P0 玻璃参数 */
+  border-radius: 1rem;
+  border: 1px solid rgb(var(--ms-soft-white) / 0.1);
+  background: rgb(var(--ms-graphite) / 0.62);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 0.28);
   padding: 0 clamp(1rem, 4vw, 3rem) clamp(1rem, 3vh, 2rem);
   opacity: 0;
   transform: translate3d(0, 10px, 0);
@@ -758,6 +642,24 @@
 }
 
 .ms-im-controls[data-visible="true"] { opacity: 1; transform: translate3d(0, 0, 0); pointer-events: auto; }
+
+/* 律动设置：并入底部控制栏的紧凑一行，复用 .ms-btn / .ms-range 视觉语言 */
+.ms-im-vizcontrols {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+  color: rgb(var(--ms-soft-white) / 0.6);
+}
+.ms-im-vizcontrols .ms-btn {
+  padding: 0.2rem 0.45rem;
+  font-size: 0.6875rem;
+  line-height: 1;
+}
+.ms-im-vizcontrols__sep { opacity: 0.3; padding: 0 0.1rem; }
+.ms-im-vizcontrols__gain { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.6875rem; white-space: nowrap; }
 
 .ms-im-topbar {
   position: relative;
@@ -872,12 +774,24 @@
 
 /* ===== 面板 ===== */
 .ms-panel {
-  border-radius: 0.75rem;
+  /* xmusic P0：20px 模糊 + 16px 圆角 + 统一柔和阴影 + 极淡白边 */
+  border-radius: 1rem;
   border: 1px solid rgb(var(--ms-soft-white) / 0.1);
   background: rgb(var(--ms-graphite) / 0.72);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 0.28);
   overflow: hidden;
   animation: ms-panel-in var(--ms-dur-panel) var(--ms-ease) both;
+}
+
+/* 不支持 backdrop-filter 的设备：用更实的半透明底 + 略亮边框补偿 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .ms-panel,
+  .ms-im-controls {
+    background: rgb(var(--ms-graphite) / 0.92);
+    border-color: rgb(var(--ms-soft-white) / 0.18);
+  }
 }
 
 @keyframes ms-panel-in {
