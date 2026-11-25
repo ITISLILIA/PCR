@@ -329,9 +329,19 @@ export const useMusicPlayer = create<MusicPlayerState>((set, get) => ({
   setPendingSeek: (pendingSeek) => set({ pendingSeek }),
 
   toggle: () => {
-    const { track, playing } = get();
+    const { track, wanting } = get();
     if (!track) return;
-    if (playing) set({ wanting: false, playing: false });
+    /**
+     * 按「用户意图」切换，而不是按「是否已经出声」。
+     *
+     * 起播/缓冲期间 wanting=true 但 playing=false（或反过来被原生事件短暂改写）。
+     * 旧实现用 playing 判断：缓冲中点暂停走 else 分支，把 wanting 又设成 true，
+     * 暂停被吞掉——用户看到「点了暂停却还在转圈/还在播」，只能再点一次。
+     * 这也是「点击播放会一直卡缓冲，暂停就播放了」的一半成因。
+     * 以 wanting 为准后，点一次暂停就真的停（同时清掉 buffering，
+     * 避免暂停后还显示缓冲中）。
+     */
+    if (wanting) set({ wanting: false, playing: false, buffering: false });
     else set({ wanting: true });
   },
 
