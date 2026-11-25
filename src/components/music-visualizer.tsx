@@ -44,7 +44,8 @@ function readPalette(styles: CSSStyleDeclaration) {
     return v || fallback;
   };
   return {
-    champagne: read('--ms-champagne', '200 169 106'),
+    // 「封面」主题优先跟随封面派生的强调色，读不到再退回香槟金
+    champagne: read('--ms-accent', '') || read('--ms-champagne', '200 169 106'),
     softWhite: read('--ms-soft-white', '232 236 241'),
     amb1: read('--ms-amb-1', '38 32 58'),
     amb2: read('--ms-amb-2', '20 26 46'),

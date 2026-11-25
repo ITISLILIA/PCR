@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cn, formatTime } from '@/lib/utils';
-import { musicApi, trackCoverUrl, MusicApiError } from '@/lib/music/api-client';
+import { musicApi, trackCoverUrl, coverProxyUrl, MusicApiError } from '@/lib/music/api-client';
 import { useMusicPlayer } from '@/lib/music/player-store';
 import { playModeLabel } from '@/lib/music/player-core';
 import { useMusicPlayerActions } from '@/components/music-player-actions';
@@ -97,7 +97,7 @@ const AMBIENT_PALETTES: AmbientPalette[] = [
 ] as const;
 
 /** 由封面主色计算低饱和环境三色（HSL → RGB 三元组字符串） */
-function ambientFromColor(rgb: { r: number; g: number; b: number }) {
+export function ambientFromColor(rgb: { r: number; g: number; b: number }) {
   const { h } = rgbToHsl(rgb.r, rgb.g, rgb.b);
   // 选色相最接近的调色板，保证低饱和、不刺眼
   let best = AMBIENT_PALETTES[0];
@@ -113,10 +113,16 @@ function ambientFromColor(rgb: { r: number; g: number; b: number }) {
     const c = hslToRgb((best.hue + dh + 360) % 360, best.sat, dl);
     return `${c.r} ${c.g} ${c.b}`;
   };
-  return { c1: mk(0, 30), c2: mk(28, 22), c3: mk(-24, 26), name: best.name };
+  /**
+   * 亮强调色：同色相、饱和度提高（+30，上限 70）、明度 60–66%，
+   * 保证在 obsidian 背景上做小圆点 handle / 细边框时足够醒目。
+   */
+  const accentRgb = hslToRgb(best.hue, Math.min(70, best.sat + 30), 64);
+  const accent = `${accentRgb.r} ${accentRgb.g} ${accentRgb.b}`;
+  return { c1: mk(0, 30), c2: mk(28, 22), c3: mk(-24, 26), accent, name: best.name };
 }
 
-function rgbToHsl(r: number, g: number, b: number) {
+export function rgbToHsl(r: number, g: number, b: number) {
   const rn = r / 255, gn = g / 255, bn = b / 255;
   const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
   const l = (max + min) / 2;
@@ -130,7 +136,7 @@ function rgbToHsl(r: number, g: number, b: number) {
   return { h, s, l };
 }
 
-function hslToRgb(h: number, s: number, l: number) {
+export function hslToRgb(h: number, s: number, l: number) {
   const sn = s / 100, ln = l / 100;
   const c = (1 - Math.abs(2 * ln - 1)) * sn;
   const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
@@ -169,7 +175,7 @@ export function MusicFullscreen() {
   const [lyric, setLyric] = useState<MusicLyric>({});
   const [lyricError, setLyricError] = useState<string | null>(null);
   const [lyricLoading, setLyricLoading] = useState(false);
-  const [ambient, setAmbient] = useState({ c1: '38 32 58', c2: '20 26 46', c3: '46 34 30', name: '深紫' });
+  const [ambient, setAmbient] = useState({ c1: '38 32 58', c2: '20 26 46', c3: '46 34 30', accent: '200 169 106', name: '深紫' });
   const [bgReady, setBgReady] = useState(false);
   const [entering, setEntering] = useState(true);
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -233,13 +239,18 @@ export function MusicFullscreen() {
     };
   }, [open, track]);
 
-  // 环境色：从封面提取主色（失败时退回中性深紫）
+  /**
+   * 环境色：从封面提取主色（失败时退回中性深紫）。
+   *
+   * 取色链路：优先同源代理 /api/proxy?url=...（canvas 不被污染，无需 CORS）；
+   * 代理失败再退回直链 + crossOrigin=anonymous；两条都失败就保留默认色。
+   * 直链 CDN（p2.music.126.net）不保证返回 CORS 头，直接用它会 onerror 或污染 canvas。
+   */
   useEffect(() => {
     if (!open || !cover) return;
     let cancelled = false;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
+
+    const sample = (img: HTMLImageElement) => {
       if (cancelled) return;
       try {
         const c = document.createElement('canvas');
@@ -253,15 +264,28 @@ export function MusicFullscreen() {
         for (let i = 0; i < data.length; i += 4) {
           r += data[i]; g += data[i + 1]; b += data[i + 2]; n += 1;
         }
-        setAmbient(ambientFromColor({ r: r / n, g: g / n, b: b / n }));
+        if (n > 0) setAmbient(ambientFromColor({ r: r / n, g: g / n, b: b / n }));
       } catch {
-        /* 跨域取不到像素：保留默认环境色 */
+        /* 取不到像素（CORS/污染）：交给下一级降级，保留默认环境色 */
       }
     };
-    img.src = cover;
-    return () => {
-      cancelled = true;
+
+    const load = (url: string, crossOrigin: boolean, onFail: () => void) => {
+      const img = new Image();
+      if (crossOrigin) img.crossOrigin = 'anonymous';
+      img.onload = () => sample(img);
+      img.onerror = () => { if (!cancelled) onFail(); };
+      img.src = url;
     };
+
+    const proxy = coverProxyUrl(cover);
+    if (proxy) {
+      load(proxy, false, () => load(cover, true, () => { /* 直链也失败：保留默认色 */ }));
+    } else {
+      load(cover, true, () => { /* 无可用地址：保留默认色 */ });
+    }
+
+    return () => { cancelled = true; };
   }, [open, cover]);
 
   // 入场：转场结束后停在稳定态
@@ -522,6 +546,8 @@ export function MusicFullscreen() {
         ['--ms-amb-1' as string]: ambient.c1,
         ['--ms-amb-2' as string]: ambient.c2,
         ['--ms-amb-3' as string]: ambient.c3,
+        // 无封面/取色失败时保持香槟金默认（CSS 中 --ms-accent 默认 200 169 106）
+        ['--ms-accent' as string]: ambient.accent,
       }}
       onMouseMove={wakeControls}
       onClick={wakeControls}
@@ -747,7 +773,7 @@ export function MusicFullscreen() {
             <button type="button" className="ms-btn" data-tv-focusable
               data-active={vizPrefs.theme === 'champagne' ? 'true' : undefined}
               onClick={() => setVizPrefs((p) => ({ ...p, theme: 'champagne' }))}
-              aria-label="香槟金主题" title="香槟金">香槟</button>
+              aria-label="封面色主题" title="封面派生色（无封面时为香槟金）">封面</button>
             <button type="button" className="ms-btn" data-tv-focusable
               data-active={vizPrefs.theme === 'amber' ? 'true' : undefined}
               onClick={() => setVizPrefs((p) => ({ ...p, theme: 'amber' }))}

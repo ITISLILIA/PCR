@@ -12,6 +12,8 @@
   --ms-graphite: 32 36 43;
   --ms-soft-white: 232 236 241;
   --ms-champagne: 200 169 106;
+  /* 封面派生强调色；无封面/取色失败时兜底为香槟金 */
+  --ms-accent: 200 169 106;
   --ms-amb-1: 38 32 58;
   --ms-amb-2: 20 26 46;
   --ms-amb-3: 46 34 30;
@@ -765,16 +767,16 @@
 
 .ms-btn:hover {
   background: rgb(var(--ms-soft-white) / 0.09);
-  border-color: rgb(var(--ms-champagne) / 0.42);
+  border-color: rgb(var(--ms-accent) / 0.42);
   color: rgb(var(--ms-soft-white));
 }
 
 .ms-btn:active { transform: scale(0.97); }
-.ms-btn[data-active="true"] { border-color: rgb(var(--ms-champagne) / 0.65); color: rgb(var(--ms-champagne)); background: rgb(var(--ms-champagne) / 0.1); }
-.ms-btn:focus-visible { outline: 2px solid rgb(var(--ms-champagne) / 0.7); outline-offset: 2px; }
+.ms-btn[data-active="true"] { border-color: rgb(var(--ms-accent) / 0.65); color: rgb(var(--ms-accent)); background: rgb(var(--ms-accent) / 0.1); }
+.ms-btn:focus-visible { outline: 2px solid rgb(var(--ms-accent) / 0.7); outline-offset: 2px; }
 .ms-btn--icon { padding: 0.5rem; border-radius: 999px; }
-.ms-btn--primary { background: rgb(var(--ms-champagne)); border-color: rgb(var(--ms-champagne)); color: rgb(var(--ms-obsidian)); font-weight: 600; }
-.ms-btn--primary:hover { background: rgb(var(--ms-champagne) / 0.88); border-color: rgb(var(--ms-champagne) / 0.88); color: rgb(var(--ms-obsidian)); }
+.ms-btn--primary { background: rgb(var(--ms-accent)); border-color: rgb(var(--ms-accent)); color: rgb(var(--ms-obsidian)); font-weight: 600; }
+.ms-btn--primary:hover { background: rgb(var(--ms-accent) / 0.88); border-color: rgb(var(--ms-accent) / 0.88); color: rgb(var(--ms-obsidian)); }
 
 /* ===== 进度条 ===== */
 .ms-range {
@@ -794,15 +796,15 @@
   width: 12px;
   height: 12px;
   border-radius: 999px;
-  background: rgb(var(--ms-champagne));
+  background: rgb(var(--ms-accent));
   border: none;
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.4);
   transition: transform var(--ms-dur-micro) var(--ms-ease);
 }
 
 .ms-range::-webkit-slider-thumb:hover { transform: scale(1.18); }
-.ms-range::-moz-range-thumb { width: 12px; height: 12px; border: none; border-radius: 999px; background: rgb(var(--ms-champagne)); }
-.ms-range:focus-visible { outline: 2px solid rgb(var(--ms-champagne) / 0.7); outline-offset: 4px; }
+.ms-range::-moz-range-thumb { width: 12px; height: 12px; border: none; border-radius: 999px; background: rgb(var(--ms-accent)); }
+.ms-range:focus-visible { outline: 2px solid rgb(var(--ms-accent) / 0.7); outline-offset: 4px; }
 
 /* ===== P1：沉浸页播放进度条（仅此一处，音量滑杆保持原样） ===== */
 .ms-range-hotzone {
@@ -816,9 +818,9 @@
 
 .ms-range--progress {
   /* 填充部分柔光：background-size 由 JS 写进度百分比，track 仍是低对比底 */
-  background-image: linear-gradient(rgb(var(--ms-champagne)), rgb(var(--ms-champagne)));
+  background-image: linear-gradient(rgb(var(--ms-accent)), rgb(var(--ms-accent)));
   background-repeat: no-repeat;
-  box-shadow: 0 0 8px rgb(var(--ms-champagne) / 0.3);
+  box-shadow: 0 0 8px rgb(var(--ms-accent) / 0.3);
 }
 
 .ms-range--progress::-webkit-slider-thumb {
