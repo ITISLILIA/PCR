@@ -645,13 +645,34 @@
 
 /* 律动设置：并入底部控制栏的紧凑一行，复用 .ms-btn / .ms-range 视觉语言 */
 .ms-im-vizcontrols {
+  /* 默认折叠：不撑高控制栏；点齿轮展开，带轻微过渡 */
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: grid-template-rows var(--ms-dur-panel) var(--ms-ease),
+    opacity var(--ms-dur-micro) var(--ms-ease),
+    visibility var(--ms-dur-micro) var(--ms-ease);
+  color: rgb(var(--ms-soft-white) / 0.6);
+}
+
+.ms-im-vizcontrols[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  margin-top: 0.25rem;
+}
+
+.ms-im-vizcontrols__inner {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
   gap: 0.25rem;
-  margin-top: 0.25rem;
-  color: rgb(var(--ms-soft-white) / 0.6);
+  min-height: 0;
+  overflow: hidden;
 }
 .ms-im-vizcontrols .ms-btn {
   padding: 0.2rem 0.45rem;

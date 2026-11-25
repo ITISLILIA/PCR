@@ -32,6 +32,7 @@ import {
   PauseIcon,
   PlayIcon,
   PrevIcon,
+  SettingsIcon,
   ShuffleIcon,
   SingleLoopIcon,
   VolumeIcon,
@@ -179,6 +180,10 @@ export function MusicFullscreen() {
   /** 可视化偏好 + 全屏（底部控制栏驱动，写进 viz host 的 data-*） */
   const [vizPrefs, setVizPrefs] = useState<VizPrefs>(loadVizPrefs);
   const [vizFullscreen, setVizFullscreen] = useState(false);
+  /** 律动设置行是否展开（点齿轮切换；空闲/退出时收起） */
+  const [vizSettingsOpen, setVizSettingsOpen] = useState(false);
+  /** idle 回调里读当前展开态用 ref，避免闭包拿到旧值 */
+  const vizSettingsOpenRef = useRef(false);
   const vizHostRef = useRef<HTMLDivElement>(null);
 
   /**
@@ -291,14 +296,35 @@ export function MusicFullscreen() {
   const wakeControls = useCallback(() => {
     setControlsVisible(true);
     if (idleTimer.current) clearTimeout(idleTimer.current);
-    idleTimer.current = setTimeout(() => setControlsVisible(false), IDLE_MS);
+    const arm = () => {
+      idleTimer.current = setTimeout(() => {
+        /**
+         * 律动设置展开时持续续期：用户在设置里停留超过 IDLE_MS 也不该被抽走。
+         * 只靠 ref 读当前值，避免闭包拿到创建 timer 那一刻的旧状态。
+         */
+        if (vizSettingsOpenRef.current) {
+          arm();
+          return;
+        }
+        setControlsVisible(false);
+      }, IDLE_MS);
+    };
+    arm();
   }, []);
 
   useEffect(() => {
+    vizSettingsOpenRef.current = vizSettingsOpen;
+    // 展开瞬间就续期，保证 idle 回调读到 true 并继续给控制栏续命
+    if (vizSettingsOpen) wakeControls();
+  }, [vizSettingsOpen, wakeControls]);
+
+  useEffect(() => {
     if (!open) return;
+    setVizSettingsOpen(false);
     wakeControls();
     return () => {
       if (idleTimer.current) clearTimeout(idleTimer.current);
+      setVizSettingsOpen(false);
     };
   }, [open, wakeControls]);
 
@@ -679,13 +705,33 @@ export function MusicFullscreen() {
               }}
               className="ms-range w-24"
             />
+            <button
+              type="button"
+              className="ms-btn ms-btn--icon"
+              data-tv-focusable
+              data-active={vizSettingsOpen ? 'true' : undefined}
+              aria-label="律动设置"
+              aria-expanded={vizSettingsOpen ? 'true' : 'false'}
+              title={vizSettingsOpen ? '收起律动设置' : '展开律动设置'}
+              onClick={() => {
+                wakeControls();
+                setVizSettingsOpen((v) => !v);
+              }}
+            >
+              <SettingsIcon className="h-5 w-5" />
+            </button>
           </div>
           {buffering && <p className="mt-2 text-center text-xs opacity-60">缓冲中…</p>}
           <p className="mt-2 text-center text-[11px] opacity-40">
             歌词同步：{syncModeLabel(syncMode)} · 环境色：{ambient.name}
           </p>
           {/* 律动设置并入底部栏：跟随控制层空闲自动隐藏，不另起悬浮面板 */}
-          <div className="ms-im-vizcontrols" role="group" aria-label="可视化设置">
+          <div className="ms-im-vizcontrols" role="group" aria-label="可视化设置"
+            data-open={vizSettingsOpen ? 'true' : undefined}
+            aria-hidden={vizSettingsOpen ? undefined : 'true'}
+            onPointerDown={wakeControls}
+            onFocusCapture={wakeControls}>
+            <div className="ms-im-vizcontrols__inner">
             <button type="button" className="ms-btn" data-tv-focusable
               data-active={vizPrefs.mode === 'bars' ? 'true' : undefined}
               onClick={() => setVizPrefs((p) => ({ ...p, mode: 'bars' }))}
@@ -722,6 +768,7 @@ export function MusicFullscreen() {
               title={vizFullscreen ? '退出可视化全屏' : '可视化全屏'}>
               <ExpandIcon className="h-4 w-4" />
             </button>
+            </div>
           </div>
         </div>
       </div>
