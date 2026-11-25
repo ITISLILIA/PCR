@@ -159,6 +159,9 @@
   transform: translate3d(0, 0, 0);
   transition: color var(--ms-dur-micro) var(--ms-ease), opacity var(--ms-dur-micro) var(--ms-ease), filter var(--ms-dur-panel) var(--ms-ease), transform var(--ms-dur-panel) var(--ms-ease);
   will-change: opacity, transform;
+  /* P2：长歌词性能兜底；行本身撑满自身内容，不影响滚动高度与标题定位 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 2em;
 }
 
 .ms-lyric-line[data-clickable="true"] { cursor: pointer; }
@@ -166,6 +169,14 @@
 .ms-lyric-line[data-distance="1"] { opacity: 0.62; filter: blur(0.2px); transform: translate3d(0, 1px, 0); }
 .ms-lyric-line[data-distance="2"] { opacity: 0.42; filter: blur(0.4px); transform: translate3d(0, 2px, 0); }
 .ms-lyric-line[data-distance="far"] { opacity: 0.26; filter: blur(0.6px); transform: translate3d(0, 3px, 0); }
+
+/* P2（仅沉浸页）：上一句以更慢的曲线淡出，制造「余音绕梁」质感；
+   只覆盖 opacity 的过渡属性，color/filter/transform 仍走基础规则不变。 */
+.ms-lyric--cinema .ms-lyric-line[data-distance="1"] {
+  transition-property: opacity;
+  transition-duration: 1.5s;
+  transition-timing-function: cubic-bezier(0, 1, 0, 1);
+}
 
 .ms-lyric-line[data-active="true"] {
   opacity: 1;
@@ -793,6 +804,37 @@
 .ms-range::-moz-range-thumb { width: 12px; height: 12px; border: none; border-radius: 999px; background: rgb(var(--ms-champagne)); }
 .ms-range:focus-visible { outline: 2px solid rgb(var(--ms-champagne) / 0.7); outline-offset: 4px; }
 
+/* ===== P1：沉浸页播放进度条（仅此一处，音量滑杆保持原样） ===== */
+.ms-range-hotzone {
+  /* 视觉轨 3px，但整条 24px 透明热区，触屏拖动命中率显著提升 */
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  height: 24px;
+}
+
+.ms-range--progress {
+  /* 填充部分柔光：background-size 由 JS 写进度百分比，track 仍是低对比底 */
+  background-image: linear-gradient(rgb(var(--ms-champagne)), rgb(var(--ms-champagne)));
+  background-repeat: no-repeat;
+  box-shadow: 0 0 8px rgb(var(--ms-champagne) / 0.3);
+}
+
+.ms-range--progress::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgb(var(--ms-soft-white) / 0.8);
+  box-shadow: 0 2px 12px rgb(var(--ms-soft-white) / 0.35);
+}
+.ms-range--progress::-webkit-slider-thumb:hover { transform: scale(1.2); }
+.ms-range--progress::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgb(var(--ms-soft-white) / 0.8);
+  box-shadow: 0 2px 12px rgb(var(--ms-soft-white) / 0.35);
+}
+
 /* ===== 面板 ===== */
 .ms-panel {
   /* xmusic P0：20px 模糊 + 16px 圆角 + 统一柔和阴影 + 极淡白边 */
@@ -866,6 +908,7 @@
   .ms-cover-layer--in { opacity: 1; transform: none; }
   .ms-lyric { scroll-behavior: auto; }
   .ms-lyric-line { transition-duration: 1ms !important; filter: none !important; transform: none !important; }
+  .ms-lyric--cinema .ms-lyric-line[data-distance="1"] { transition-duration: 1ms !important; }
   .ms-lyric-line--enter { animation: none !important; }
   .ms-lyric-line[data-active='true']::before { opacity: 0 !important; }
   .ms-word { transform: none !important; text-shadow: none !important; }

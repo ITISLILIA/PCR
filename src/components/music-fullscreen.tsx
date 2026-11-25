@@ -633,6 +633,8 @@ export function MusicFullscreen() {
         <div className="ms-im-controls" data-visible={controlsVisible ? 'true' : undefined}>
           <div className="mx-auto flex max-w-3xl items-center gap-3">
             <span className="w-12 text-right text-xs tabular-nums opacity-70">{formatTime(currentTime)}</span>
+            {/* P1：24px 透明热区容器，视觉轨仍细，触屏拖动命中率更高 */}
+            <div className="ms-range-hotzone">
             <input
               type="range"
               min={0}
@@ -663,9 +665,10 @@ export function MusicFullscreen() {
                 if (!seekDraggingRef.current) onSeek(v);
               }}
               onBlur={() => commitSeek(seekValue)}
-              className="ms-range"
+              className="ms-range ms-range--progress"
               style={{ touchAction: 'none', backgroundSize: progressPct + '% 100%' }}
             />
+            </div>
             <span className="w-12 text-xs tabular-nums opacity-70">{formatTime(duration || track?.duration || 0)}</span>
           </div>
 
