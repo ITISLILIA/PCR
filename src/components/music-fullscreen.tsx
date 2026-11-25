@@ -40,6 +40,17 @@ const IDLE_MS = 3200;
 /** 沉浸模式转场时长（ms） */
 const TRANSITION_MS = 760;
 
+/**
+ * 共享音频分析图：同一个 <audio> 元素只能 createMediaElementSource 一次。
+ * 全屏页会反复开关，若每次 open 都新建 AudioContext，第二次必抛 InvalidStateError
+ * → 永远落入模拟模式；更严重的是若在退出时 close() 掉它，接管了 <audio> 输出的
+ * 音频图被销毁，播放头会永久冻结（paused=false 但 currentTime 不动）——
+ * 用户实测「点进播放器（沉浸模式）就不放了」。
+ * 用 WeakMap 按 audio 元素缓存 ctx/analyser，跨开关复用、永不 close。
+ */
+interface SharedAudioGraph { ctx: AudioContext; analyser: AnalyserNode }
+const SHARED_AUDIO_GRAPH = new WeakMap<HTMLAudioElement, SharedAudioGraph>();
+
 /** 环境色调色板（低饱和，按封面主色挑选） */
 interface AmbientPalette { hue: number; sat: number; name: string }
 
@@ -291,23 +302,34 @@ export function MusicFullscreen() {
     const start = () => {
       const audio = document.querySelector<HTMLAudioElement>('audio');
       if (!audio) return;
-      try {
-        const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!AC) throw new Error('no AudioContext');
-        ctx = new AC();
-        // 跨域音源无 CORS 时这里会静音或抛错——必须 try/catch
-        source = ctx.createMediaElementSource(audio);
-        analyser = ctx.createAnalyser();
-        analyser.fftSize = 128;
-        source.connect(analyser);
-        analyser.connect(ctx.destination);
+      // 复用已建好的图：createMediaElementSource 对同一元素只能调一次
+      const shared = SHARED_AUDIO_GRAPH.get(audio);
+      if (shared) {
+        ctx = shared.ctx;
+        analyser = shared.analyser;
+        // 浏览器自动播放策略下 ctx 可能被挂起，需要恢复
+        if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
         setAudioReactive(true);
-      } catch {
-        // 明确标注的模拟模式：不谎称是实时音频分析
-        simulated = true;
-        setAudioReactive(false);
-        try { ctx?.close(); } catch { /* noop */ }
-        ctx = null;
+      } else {
+        try {
+          const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!AC) throw new Error('no AudioContext');
+          ctx = new AC();
+          // 跨域音源无 CORS 时这里会静音或抛错——必须 try/catch
+          source = ctx.createMediaElementSource(audio);
+          analyser = ctx.createAnalyser();
+          analyser.fftSize = 128;
+          source.connect(analyser);
+          analyser.connect(ctx.destination);
+          SHARED_AUDIO_GRAPH.set(audio, { ctx, analyser });
+          setAudioReactive(true);
+        } catch {
+          // 明确标注的模拟模式：不谎称是实时音频分析
+          simulated = true;
+          setAudioReactive(false);
+          try { ctx?.close(); } catch { /* noop */ }
+          ctx = null;
+        }
       }
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -370,9 +392,11 @@ export function MusicFullscreen() {
       disposed = true;
       cancelAnimationFrame(raf);
       cleanupResize?.();
-      try { source?.disconnect(); } catch { /* noop */ }
-      try { analyser?.disconnect(); } catch { /* noop */ }
-      try { void ctx?.close(); } catch { /* noop */ }
+      // 绝不 disconnect 共享图的任何节点、也绝不 close ctx：
+      // createMediaElementSource 之后 <audio> 的输出只走这条图，断开 source 或关掉 ctx
+      // 都会让元素输出丢失，播放头永久冻结（paused=false 但 currentTime 不动）——
+      // 用户实测「点进播放器（沉浸模式）就不放了」。图建一次，之后只增删绘制循环。
+      void source;
       void data;
     };
     // 关键：不能依赖 segment。createMediaElementSource 对同一 audio 只能调用一次，
