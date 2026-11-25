@@ -1084,7 +1084,7 @@ export function MusicPlayerBar() {
 
   // 无曲目时不占位（避免首页底部留白）
   if (!hasTrack) {
-    return <audio ref={audioRef} preload="auto" />;
+    return <audio ref={audioRef} preload="auto" crossOrigin="anonymous" />;
   }
 
   const modeIcon =
@@ -1099,6 +1099,14 @@ export function MusicPlayerBar() {
         ref={audioRef}
         src={src || undefined}
         preload="auto"
+        /**
+         * 网易云 CDN（m801.music.126.net）支持 CORS（Access-Control-Allow-Origin: *、
+         * Allow-Headers/Methods 含 Range），直链跨域且未开 CORS 模式时 Web Audio 会把
+         * createMediaElementSource 的输出静音 → analyser 全 0，可视化变成一排死柱。
+         * 开 anonymous 后频谱可读；壳内声音仍走原生 ExoPlayer，Web audio 本就静音，
+         * 这里只让时间轴驱动 + 分析器可读，不影响播放与续链（src 变化时 React 保留同一节点）。
+         */
+        crossOrigin="anonymous"
         onPlay={() => useMusicPlayer.setState({ playing: true, buffering: false, wanting: true })}
         /**
          * 壳内音频元素的 play/pause 不是"事实"，只是"回声"：

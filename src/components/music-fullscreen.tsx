@@ -20,6 +20,7 @@ import { useMusicPlayerActions } from '@/components/music-player-actions';
 import type { MusicLyric } from '@/lib/types';
 import { SmartImage } from './smart-image';
 import { MusicLyricView, syncModeLabel } from './music-lyric';
+import { MusicVisualizer, publishSpectrum } from './music-visualizer';
 import type { LyricSyncMode } from '@/lib/music/lrc-parse';
 import type { LyricSegment } from '@/lib/music/lrc-parse';
 import {
@@ -50,6 +51,8 @@ const TRANSITION_MS = 760;
  */
 interface SharedAudioGraph { ctx: AudioContext; analyser: AnalyserNode }
 const SHARED_AUDIO_GRAPH = new WeakMap<HTMLAudioElement, SharedAudioGraph>();
+/** 已被判定为「静音图」的元素：跨全屏开关复用，避免每次重入都先摆 1.5s 死柱再回落 */
+const SILENT_AUDIO_GRAPHS = new WeakSet<HTMLAudioElement>();
 
 /** 环境色调色板（低饱和，按封面主色挑选） */
 interface AmbientPalette { hue: number; sat: number; name: string }
@@ -157,8 +160,6 @@ export function MusicFullscreen() {
   const seekDraggingRef = useRef(false);
   const lastSeekInputRef = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const orbRef = useRef<HTMLDivElement>(null);
   const audioLevelRef = useRef(0);
   /**
    * 封面必须订阅 store：服务端批量/取链解析出来的 cover 是异步写入 store 的，
@@ -298,6 +299,9 @@ export function MusicFullscreen() {
     let simulated = false;
     const data = new Uint8Array(0);
     const buf = new Uint8Array(64);
+    /** 连续全零频谱的帧数：> 1.5s 且 playing 时判定为 CORS 静音/无音频设备，回落模拟模式 */
+    let zeroFrames = 0;
+    const ZERO_FRAMES_LIMIT = 90; // 约 1.5s @ 60fps
 
     const start = () => {
       const audio = document.querySelector<HTMLAudioElement>('audio');
@@ -309,7 +313,12 @@ export function MusicFullscreen() {
         analyser = shared.analyser;
         // 浏览器自动播放策略下 ctx 可能被挂起，需要恢复
         if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
-        setAudioReactive(true);
+        if (SILENT_AUDIO_GRAPHS.has(audio)) {
+          simulated = true;
+          setAudioReactive(false);
+        } else {
+          setAudioReactive(true);
+        }
       } else {
         try {
           const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -331,25 +340,42 @@ export function MusicFullscreen() {
           ctx = null;
         }
       }
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const c2d = canvas.getContext('2d');
-      if (!c2d) return;
       const draw = () => {
         if (disposed) return;
-        const w = canvas.width, h = canvas.height;
-        c2d.clearRect(0, 0, w, h);
         let level = 0;
+        let gotReal = false;
         if (analyser && !simulated) {
+          // 每帧只读一次 analyser：level、低频柱与可视化共用同一份数据
           analyser.getByteFrequencyData(buf);
           let sum = 0;
           for (let i = 0; i < buf.length; i += 1) sum += buf[i];
           level = sum / buf.length / 255;
+
+          /**
+           * 诚实性兜底：crossOrigin 未开 / 无音频设备时 createMediaElementSource
+           * 的输出被静音，getByteFrequencyData 恒为 0，但图本身没抛错。
+           * 若 playing 且连续 >1.5s 全零，认定实时分析不可用，回落模拟模式并改标注，
+           * 绝不把死柱冒充「实时音频分析」。
+           */
+          if (useMusicPlayer.getState().playing && sum === 0) {
+            zeroFrames += 1;
+            if (zeroFrames >= ZERO_FRAMES_LIMIT) {
+              simulated = true;
+              setAudioReactive(false);
+              const el = document.querySelector<HTMLAudioElement>('audio');
+              if (el) SILENT_AUDIO_GRAPHS.add(el);
+            }
+          } else {
+            zeroFrames = 0;
+          }
+          gotReal = !simulated;
         } else {
           // 模拟：缓慢呼吸，不与音频挂钩
           level = 0.25 + 0.2 * Math.sin(Date.now() / 1400);
         }
         audioLevelRef.current = level;
+        // 传副本：可视化组件在它自己的 rAF 里消费，避免下一帧覆盖同一数组造成时序竞争
+        publishSpectrum({ data: gotReal ? new Uint8Array(buf) : new Uint8Array(64), real: gotReal });
         // 人声段落降低背景动态强度，让文字优先
         const intensity = segment === 'verse' ? 0.55 : 1;
         const root = rootRef.current;
@@ -357,41 +383,16 @@ export function MusicFullscreen() {
           root.style.setProperty('--ms-audio-level', String(level.toFixed(3)));
           root.style.setProperty('--ms-audio-int', String(intensity));
         }
-        /*
-         * 声源球（.ms-im-orb）靠 --orb-audio 决定旋转速度与光晕强度。
-         * 模拟模式下 level 是缓慢正弦，球体照样会有「呼吸」，不会变成静止贴图；
-         * 这里直接写元素变量而不是走 React state，避免每秒 60 次重渲染。
-         */
-        const orb = orbRef.current;
-        if (orb) orb.style.setProperty('--orb-audio', String(Math.max(0, Math.min(1, level)).toFixed(3)));
-        // 低频波形（真实数据才有意义）
-        if (analyser && !simulated) {
-          const bars = 28;
-          const bw = w / bars;
-          c2d.fillStyle = 'rgba(200, 169, 106, 0.5)';
-          for (let i = 0; i < bars; i += 1) {
-            const v = buf[Math.floor((i / bars) * buf.length)] / 255;
-            const bh = Math.max(2, v * h * 0.5);
-            c2d.fillRect(i * bw + 1, h - bh, bw - 2, bh);
-          }
-        }
+        // 频谱已由 publishSpectrum 交给 MusicVisualizer 绘制；此处只保留音频分析本身
         raf = requestAnimationFrame(draw);
       };
-      const resize = () => {
-        canvas.width = window.innerWidth;
-        canvas.height = window.innerHeight;
-      };
-      resize();
-      window.addEventListener('resize', resize);
       draw();
-      return () => window.removeEventListener('resize', resize);
     };
 
-    const cleanupResize = start();
+    start();
     return () => {
       disposed = true;
       cancelAnimationFrame(raf);
-      cleanupResize?.();
       // 绝不 disconnect 共享图的任何节点、也绝不 close ctx：
       // createMediaElementSource 之后 <audio> 的输出只走这条图，断开 source 或关掉 ctx
       // 都会让元素输出丢失，播放头永久冻结（paused=false 但 currentTime 不动）——
@@ -400,7 +401,7 @@ export function MusicFullscreen() {
       void data;
     };
     // 关键：不能依赖 segment。createMediaElementSource 对同一 audio 只能调用一次，
-    // 依赖 segment 会在拖动进度条（歌词分段变化）时重建音频图 -> 抛错 + 播放中断 + canvas 闪烁。
+    // 依赖 segment 会在拖动进度条（歌词分段变化）时重建音频图 -> 抛错 + 播放中断。
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 见上，段切变不能重建音频图
   }, [open]);
 
@@ -461,7 +462,6 @@ export function MusicFullscreen() {
         <span className="ms-im-band ms-im-band--3" />
       </div>
       <div className="ms-im-aura" />
-      <canvas ref={canvasRef} className="ms-im-canvas" aria-hidden="true" />
       <div className="ms-im-particles" aria-hidden="true">
         {PARTICLES.map((p) => (
           <span
@@ -481,21 +481,15 @@ export function MusicFullscreen() {
         ))}
       </div>
       {/*
-        声源球：环纹 + 漫射球体 + 轨道线。颜色全部取自封面主色（--ms-amb-*）与香槟金，
-        能量来自上面的 --orb-audio，暂停时由 data-paused 把动画停住。
+        音频可视化：条形 / 环形、三套克制主题、灵敏度可调、可全屏。
+        频谱来自上面的 analyser；暂停由 data-paused 定格，跨域回落的模拟模式由 data-simulated 标注。
       */}
       <div
-        ref={orbRef}
-        className="ms-im-orb"
+        className="ms-im-viz-host"
         data-paused={playing ? undefined : 'true'}
-        aria-hidden="true"
+        data-simulated={audioReactive ? undefined : 'true'}
       >
-        <span className="ms-im-orb__glow" />
-        <span className="ms-im-orb__orbit" />
-        <span className="ms-im-orb__orbit--inner" />
-        <span className="ms-im-orb__rings" />
-        <span className="ms-im-orb__rings ms-im-orb__rings--alt" />
-        <span className="ms-im-orb__sphere" />
+        <MusicVisualizer />
       </div>
       <div className="ms-im-depth" />
 

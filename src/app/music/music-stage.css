@@ -452,203 +452,186 @@
   transition: opacity 220ms linear;
 }
 
-.ms-im-canvas {
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  pointer-events: none;
-  opacity: 0.62;
-}
-
 /* ------------------------------------------------------------------
- * 声源球（SONORA core）：沉浸模式右侧的那颗「声源」。
- *
- * 为什么重做：原来只是两个 <span> —— 一张偏心渐变的同心环底图 + 一颗实心小圆点，
- * 两者都只做 14s 的极缓呼吸，静止时看起来就是「贴了一张灰贴纸 + 一颗黄点」，
- * 用户反馈「就那么存在有点太丑」。
- *
- * 现在的做法：
- *   · 环纹改成两枚独立旋转的锥形环（正转 / 逆转），速度不同、方向相反，
- *     频率来自 --orb-audio（0–1，由音频分析驱动，静音时回落成缓慢呼吸）；
- *   · 球体本体是「漫射球」——高光偏移到左上、边缘吃环境暗角、外溢一圈香槟金光晕，
- *     再叠一层随音频脉动的呼吸；
- *   · 外层描边 + 三条轨道线让它有「仪器」的克制感，不靠廉价霓虹；
- *   · 单色点缀：所有颜色都从 --ms-amb-1/2/3（封面主色）与 --ms-champagne 取，
- *     和歌词、背景同源，不会突然冒出一个不属于封面的颜色。
+ * 音频可视化（MusicVisualizer）：条形 / 环形频谱，替代旧的装饰性声源球。
+ * 背景元素，整体压低不透明度；颜色只取 --ms-* 与封面派生色，不引入新色板。
  * ------------------------------------------------------------------ */
-.ms-im-orb {
-  /* 音频能量 0–1，由 js 每帧写入；静止值 = 缓慢呼吸的基准 */
-  --orb-audio: 0.18;
-  position: relative;
-  width: min(46vw, 32rem);
+.ms-im-viz-host {
+  /* 必须高于 .ms-im-body(z-index:10)：否则整块被歌词层盖住，
+     hover / 触屏点按 / 遥控聚焦都到不了，入口按钮永远唤不出控件。 */
+  position: absolute;
+  z-index: 12;
+  top: 50%;
+  right: 6vw;
+  width: min(34vw, 24rem);
   aspect-ratio: 1 / 1;
   transform: translate3d(0, -50%, 0);
+  /* 触屏默认穿透：宿主整块不拦截歌词区域的滚动/点击/长按。
+     只有入口按钮（auto）与显示中的控件面板（auto）接收指针。 */
+  pointer-events: none;
   isolation: isolate;
 }
 
-/* 同心环纹：两层锥形渐变，反向旋转 */
-.ms-im-orb__rings,
-.ms-im-orb__rings--alt {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg 12deg,
-    rgb(var(--ms-soft-white) / 0.16) 12deg 13deg,
-    transparent 13deg 40deg,
-    rgb(var(--ms-amb-1) / 0.55) 40deg 41deg,
-    transparent 41deg 76deg,
-    rgb(var(--ms-soft-white) / 0.1) 76deg 77deg,
-    transparent 77deg 118deg,
-    rgb(var(--ms-amb-3) / 0.5) 118deg 119deg,
-    transparent 119deg 168deg,
-    rgb(var(--ms-soft-white) / 0.13) 168deg 169deg,
-    transparent 169deg 224deg,
-    rgb(var(--ms-amb-2) / 0.5) 224deg 225deg,
-    transparent 225deg 286deg,
-    rgb(var(--ms-soft-white) / 0.09) 286deg 287deg,
-    transparent 287deg 360deg
-  );
-  /* 只有中间一圈露出来，边缘淡出，避免出现生硬的圆形边界 */
-  mask-image: radial-gradient(
-    circle at 50% 50%,
-    transparent 0 18%,
-    rgb(0 0 0 / 0.9) 18% 34%,
-    rgb(0 0 0 / 0.55) 34% 62%,
-    transparent 74%
-  );
-  -webkit-mask-image: radial-gradient(
-    circle at 50% 50%,
-    transparent 0 18%,
-    rgb(0 0 0 / 0.9) 18% 34%,
-    rgb(0 0 0 / 0.55) 34% 62%,
-    transparent 74%
-  );
-  animation: ms-orb-spin 26s linear infinite;
-  opacity: calc(0.55 + var(--orb-audio) * 0.45);
-  filter: blur(0.4px) saturate(calc(1 + var(--orb-audio) * 0.6));
-  transition: opacity 320ms var(--ms-ease);
+/* 桌面有真实 hover：恢复宿主 auto 以支持 hover 唤出；触屏(hover:none)不吃指针 */
+@media (hover: hover) {
+  .ms-im-viz-host { pointer-events: auto; }
 }
 
-.ms-im-orb__rings--alt {
-  inset: 9%;
-  animation: ms-orb-spin 17s linear infinite reverse;
-  opacity: calc(0.3 + var(--orb-audio) * 0.4);
-  filter: blur(2.4px);
+.ms-viz {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 1rem;
+  opacity: 0.82;
+  transition: opacity 280ms var(--ms-ease);
 }
 
-@keyframes ms-orb-spin {
-  to { transform: rotate(360deg); }
-}
+.ms-viz:hover,
+.ms-viz:focus-within { opacity: 1; }
 
-/* 球体：漫射光，高光偏移 + 边缘暗角 = 有体积感 */
-.ms-im-orb__sphere {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 34%;
-  aspect-ratio: 1 / 1;
-  margin: -17% 0 0 -17%;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 34% 28%, rgb(var(--ms-soft-white) / 0.95) 0%, rgb(255 233 176 / 0.9) 12%, transparent 46%),
-    radial-gradient(circle at 62% 74%, rgb(var(--ms-amb-3) / 0.75) 0%, transparent 58%),
-    radial-gradient(circle at 50% 50%, rgb(211 181 111) 0%, rgb(107 82 124) 82%, rgb(var(--ms-obsidian)) 100%);
-  box-shadow:
-    0 0 0 1px rgb(var(--ms-soft-white) / 0.16) inset,
-    0 0 34px rgb(var(--ms-champagne) / 0.42),
-    0 0 96px rgb(var(--ms-amb-1) / 0.5),
-    0 0 calc(120px + var(--orb-audio) * 90px) rgb(var(--ms-champagne) / 0.28);
-  animation: ms-orb-breathe calc(6.4s - var(--orb-audio) * 2.2s) ease-in-out infinite alternate;
-}
-
-/* 高光扫过：极慢的一条斜向亮带，让球体看着「活着」但又不至于晃眼 */
-.ms-im-orb__sphere::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: linear-gradient(115deg, transparent 38%, rgb(255 255 255 / 0.22) 50%, transparent 62%);
+.ms-viz__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 1rem;
   mix-blend-mode: screen;
-  animation: ms-orb-sheen 9s ease-in-out infinite;
-}
-
-@keyframes ms-orb-breathe {
-  from { transform: scale(0.97); filter: brightness(0.94); }
-  to   { transform: scale(calc(1.02 + var(--orb-audio) * 0.06)); filter: brightness(calc(1.02 + var(--orb-audio) * 0.12)); }
-}
-
-@keyframes ms-orb-sheen {
-  0%, 100% { opacity: 0.15; transform: translate3d(-12%, -6%, 0) rotate(0deg); }
-  50%      { opacity: 0.5;  transform: translate3d(12%, 6%, 0) rotate(8deg); }
-}
-
-/* 轨道线：两圈极细的描边，给「仪器」的克制感 */
-.ms-im-orb__orbit,
-.ms-im-orb__orbit--inner {
-  position: absolute;
-  inset: 2%;
-  border-radius: 50%;
-  border: 1px solid rgb(var(--ms-soft-white) / 0.08);
+  /* 纯绘制层，绝不接收指针事件：不挡歌词滚动/点击 */
   pointer-events: none;
 }
 
-.ms-im-orb__orbit--inner {
-  inset: 15%;
-  border-color: rgb(var(--ms-amb-2) / 0.55);
-  border-style: dashed;
-  animation: ms-orb-spin 52s linear infinite;
-  opacity: 0.7;
-}
-
-@keyframes ms-orb-spin-inner {
-  to { transform: rotate(-360deg); }
-}
-
-/* 底面光晕：把球体「压」在背景上，而不是浮着 */
-.ms-im-orb__glow {
+/* 常驻入口按钮：可视化区右上角，低调但可命中；高于歌词层 */
+.ms-viz__entry {
   position: absolute;
+  z-index: 13;
+  pointer-events: auto;
+  top: 0.25rem;
+  right: 0.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border-radius: 0.5rem;
+  border: 1px solid rgb(var(--ms-soft-white) / 0.16);
+  background: rgb(var(--ms-graphite) / 0.8);
+  color: rgb(var(--ms-champagne) / 0.8);
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity var(--ms-dur-micro) var(--ms-ease), color var(--ms-dur-micro) var(--ms-ease), border-color var(--ms-dur-micro) var(--ms-ease);
+}
+
+.ms-viz__entry:hover,
+.ms-viz__entry:focus-visible { opacity: 1; color: rgb(var(--ms-champagne)); }
+.ms-viz__entry:focus-visible { outline: 2px solid rgb(var(--ms-champagne) / 0.7); outline-offset: 1px; }
+
+/* 控件默认隐藏，交互时唤出，避免常驻遮挡画面 */
+.ms-viz__controls {
+  position: absolute;
+  z-index: 14;
   left: 50%;
-  top: 58%;
-  width: 118%;
-  aspect-ratio: 1 / 0.42;
-  margin-left: -59%;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at 50% 50%, rgb(var(--ms-amb-1) / 0.55) 0%, transparent 68%);
-  filter: blur(18px);
-  opacity: calc(0.5 + var(--orb-audio) * 0.4);
-  z-index: -1;
+  bottom: 0.5rem;
+  transform: translate3d(-50%, 6px, 0);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.375rem 0.5rem;
+  max-width: calc(100% - 0.5rem);
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.75rem;
+  border: 1px solid rgb(var(--ms-soft-white) / 0.1);
+  background: rgb(var(--ms-graphite) / 0.88);
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--ms-dur-micro) var(--ms-ease), transform var(--ms-dur-micro) var(--ms-ease);
 }
 
-/* 暂停时整体减速停摆：静止画面不该还在动 */
-.ms-im-orb[data-paused="true"] .ms-im-orb__rings,
-.ms-im-orb[data-paused="true"] .ms-im-orb__rings--alt,
-.ms-im-orb[data-paused="true"] .ms-im-orb__sphere,
-.ms-im-orb[data-paused="true"] .ms-im-orb__orbit--inner {
-  animation-play-state: paused;
+.ms-viz__controls[data-visible="true"] {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0);
+  pointer-events: auto;
 }
 
-/* 窄屏：球体移到上方当背景，别和居中歌词抢地方 */
+.ms-viz__row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+}
+
+.ms-viz__btn {
+  appearance: none;
+  border: 1px solid rgb(var(--ms-soft-white) / 0.14);
+  border-radius: 0.4rem;
+  background: rgb(var(--ms-soft-white) / 0.04);
+  color: rgb(var(--ms-soft-white) / 0.68);
+  font-size: 0.6875rem;
+  line-height: 1;
+  padding: 0.3rem 0.45rem;
+  cursor: pointer;
+  transition: color var(--ms-dur-micro) var(--ms-ease), border-color var(--ms-dur-micro) var(--ms-ease), background var(--ms-dur-micro) var(--ms-ease);
+}
+
+.ms-viz__btn:hover { color: rgb(var(--ms-soft-white)); background: rgb(var(--ms-soft-white) / 0.09); }
+.ms-viz__btn[data-active="true"] {
+  color: rgb(var(--ms-champagne));
+  border-color: rgb(var(--ms-champagne) / 0.6);
+  background: rgb(var(--ms-champagne) / 0.1);
+}
+.ms-viz__btn:focus-visible { outline: 2px solid rgb(var(--ms-champagne) / 0.7); outline-offset: 1px; }
+
+.ms-viz__gain { gap: 0.35rem; color: rgb(var(--ms-soft-white) / 0.6); font-size: 0.6875rem; }
+.ms-viz__gain input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 5rem;
+  height: 3px;
+  border-radius: 999px;
+  background: rgb(var(--ms-soft-white) / 0.2);
+  cursor: pointer;
+}
+.ms-viz__gain input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: rgb(var(--ms-champagne));
+  border: none;
+}
+.ms-viz__gain input[type="range"]::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: none;
+  border-radius: 999px;
+  background: rgb(var(--ms-champagne));
+}
+.ms-viz__gain-value { min-width: 2.2rem; text-align: right; color: rgb(var(--ms-champagne) / 0.8); }
+.ms-viz__fullscreen { display: inline-flex; align-items: center; justify-content: center; }
+
+/* 暂停：画面定格（组件内部停止 rAF），控件仍可操作 */
+.ms-im-viz-host[data-paused="true"] .ms-viz { opacity: 0.62; }
+
+/* 窄屏：可视化移到上方当背景，别和居中歌词抢地方 */
 @media (max-width: 899px) {
-  .ms-im-orb {
-    width: min(80vw, 21rem);
+  .ms-im-viz-host {
+    width: min(78vw, 20rem);
     left: 50%;
+    right: auto;
     top: 30%;
     transform: translate3d(-50%, -50%, 0);
-    opacity: 0.55;
   }
 }
 
+/* 全屏：可视化铺满屏幕，控件移到顶部居中 */
+.ms-viz[data-fullscreen="true"] { width: 100vw; height: 100vh; border-radius: 0; background: rgb(var(--ms-obsidian)); opacity: 1; }
+.ms-viz[data-fullscreen="true"] .ms-viz__canvas { border-radius: 0; }
+.ms-viz[data-fullscreen="true"] .ms-viz__controls { bottom: auto; top: 1rem; }
+
 @media (prefers-reduced-motion: reduce) {
-  .ms-im-orb__rings,
-  .ms-im-orb__rings--alt,
-  .ms-im-orb__sphere,
-  .ms-im-orb__sphere::after,
-  .ms-im-orb__orbit--inner {
-    animation: none !important;
-  }
-  .ms-im-orb__sphere::after { opacity: 0.24; }
+  .ms-viz,
+  .ms-viz__controls { transition-duration: 1ms !important; }
 }
 
 .ms-im-body {
