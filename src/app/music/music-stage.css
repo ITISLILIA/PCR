@@ -161,9 +161,13 @@
   transform: translate3d(0, 0, 0);
   transition: color var(--ms-dur-micro) var(--ms-ease), opacity var(--ms-dur-micro) var(--ms-ease), filter var(--ms-dur-panel) var(--ms-ease), transform var(--ms-dur-panel) var(--ms-ease);
   will-change: opacity, transform;
-  /* P2：长歌词性能兜底；行本身撑满自身内容，不影响滚动高度与标题定位 */
-  content-visibility: auto;
-  contain-intrinsic-size: auto 2em;
+  /*
+   * 刻意**不加** content-visibility:auto。
+   * 歌词居中靠 el.offsetTop 计算滚动目标（music-lyric.tsx:154），而 content-visibility
+   * 会让视口外的行跳过布局、高度按 contain-intrinsic-size 估算，offsetTop 因此偏小，
+   * 滚动不到位——移动端表现就是「当前句本应居中，却掉到屏幕下方」。
+   * 长歌词的性能由下方 data-distance 的层级与虚拟化的 ghost 行承担，不靠这个属性。
+   */
 }
 
 .ms-lyric-line[data-clickable="true"] { cursor: pointer; }
