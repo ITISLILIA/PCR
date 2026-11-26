@@ -4,6 +4,14 @@ import { useEffect, useState } from 'react';
 import { DOWNLOAD_SITE, CLIENT_VERSION, compareVersion } from '@/lib/client-version';
 
 /**
+ * 兜底源：GitHub 上的 package.json（走 jsDelivr 的 gh 通道，比 raw.githubusercontent 稳）。
+ * 注意：这份 package.json 的 version 是内嵌引擎版本（如 2.21.1），**不是发版号**，
+ * 所以真正的发版号写在仓库根目录的 CLIENT_VERSION.txt 里，由发版脚本一并更新。
+ * 仓库私有/被封时这里也取不到，那就只剩下载站一条路，不会误报。
+ */
+const GITHUB_VERSION_FILE = 'https://cdn.jsdelivr.net/gh/ITISLILIA/PCR@main/CLIENT_VERSION.txt';
+
+/**
  * 全站常驻的新版本提示条。
  *
  * 为什么要有它：版本详情页只在用户主动点进「设置 → 关于 → 版本详情」时才会检查更新，
@@ -19,8 +27,21 @@ const STORAGE_KEY = 'pcr:dismissed-version';
 export function UpdateNotifier() {
   const [latest, setLatest] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState(true);
-  /** 精简版与完整版是两条发布线，精简版用户不跟完整版版本号，不提示 */
-  const [silent, setSilent] = useState(true);
+  /**
+   * 精简版与完整版是两条发布线，精简版用户不跟完整版版本号，不提示。
+   * 初值必须是 false 而不是 true：/api/status 请求失败（离线、内嵌服务未就绪、
+   * 代理拦截）时永远不会置 false，提示条就被永久静默掉了 —— 这正是
+   * 「加了检查更新但从来没看见过」的原因之一。
+   */
+  const [silent, setSilent] = useState(false);
+
+  /**
+   * 冷启动只查一次并不可靠：应用刚起来时内嵌服务可能还没就绪，
+   * 手机切回前台、壳里恢复页面时也不会重新挂载。所以
+   * ①挂载后 2.5s 补查一次；②页面重新可见时再查；
+   * ③整页在线事件（壳从后台回前台）时再查。
+   */
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     // 用户点过「以后再说」就把那个版本号记下来，不再重复骚扰；
@@ -48,7 +69,58 @@ export function UpdateNotifier() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setSilent(d?.lite === true))
       .catch(() => {});
-  }, []);
+  }, [retryTick]);
+
+  /**
+   * 交叉验证：下载站文件取不到时（大陆访问 www 常被 Cloudflare 拖到境外节点、
+   * 或者壳里内嵌服务还没起来），补查一次 GitHub 仓库的 package.json。
+   * 两者都不通就什么都不做 —— 宁可不提示，也不报假版本。
+   */
+  useEffect(() => {
+    if (latest) return;
+    const timer = window.setTimeout(() => {
+      fetch(GITHUB_VERSION_FILE, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.text() : null))
+        .then((t) => {
+          const v = (t || '').trim().split(/\s/)[0];
+          if (!/^\d+\.\d+\.\d+$/.test(v)) return;
+          if (compareVersion(v, CLIENT_VERSION) <= 0) return;
+          let skipped = '';
+          try {
+            skipped = localStorage.getItem(STORAGE_KEY) || '';
+          } catch {
+            skipped = '';
+          }
+          if (v === skipped) return;
+          setLatest(v);
+          setDismissed(false);
+        })
+        .catch(() => {});
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [latest]);
+
+  // 补查：挂载后 2.5 秒再来一次（内嵌服务首帧常常还没就绪），
+  // 以及页面重新可见 / 恢复在线时再查一次。只补两次，不做轮询。
+  useEffect(() => {
+    let done = false;
+    const kick = () => {
+      if (done) return;
+      done = true;
+      setRetryTick((n) => n + 1);
+    };
+    const timer = window.setTimeout(kick, 2500);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && latest === null) setRetryTick((n) => n + 1);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onVisible);
+    };
+  }, [latest]);
 
   if (!latest || dismissed || silent) return null;
 

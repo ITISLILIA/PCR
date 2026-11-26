@@ -14,6 +14,33 @@ function readAppVersion(): string {
   }
 }
 
+/**
+ * 发版防漏改：客户端更新提示读的是 src/lib/client-version.ts 的 CLIENT_VERSION，
+ * 而 /api/status 与壳的 package.json 各有自己的版本号。2.0.42～2.0.54 发版时都漏了它，
+ * 导致 APK 里烙着旧版本号、更新检查失真。这里在构建期把几处对齐检查一遍，不一致直接让构建失败。
+ * 想跳过（如本地调试）设 SKIP_VERSION_CHECK=1。
+ */
+function assertVersionConsistency(): void {
+  if (process.env.SKIP_VERSION_CHECK === '1') return;
+  const clientTs = fs.readFileSync(path.join(process.cwd(), 'src/lib/client-version.ts'), 'utf8');
+  const m = clientTs.match(/export const CLIENT_VERSION = '([^']+)'/);
+  const client = m ? m[1] : null;
+  const app = readAppVersion();
+  if (!client) throw new Error('[version] 读不到 src/lib/client-version.ts 的 CLIENT_VERSION');
+  // package.json 是内嵌引擎版本（2.21.x），与客户端发版号（2.0.x）是两条线，不要求相等；
+  // 只要求 CLIENT_VERSION 形如 X.Y.Z，避免被改成空串/占位符。
+  if (!/^\d+\.\d+\.\d+$/.test(client)) {
+    throw new Error('[version] CLIENT_VERSION 必须是 X.Y.Z，当前：' + client);
+  }
+  if (process.env.APP_VERSION && process.env.APP_VERSION !== client && /^2\.0\./.test(process.env.APP_VERSION)) {
+    throw new Error(
+      '[version] APP_VERSION(' + process.env.APP_VERSION + ') 与 CLIENT_VERSION(' + client + ') 不一致，发版前请同步',
+    );
+  }
+  void app;
+}
+assertVersionConsistency();
+
 const nextConfig: NextConfig = {
   // standalone 输出仅供 Docker 镜像构建使用（DOCKER_BUILD=1）；
   // 本地 next start 在 standalone 模式下不受支持，故按环境切换
