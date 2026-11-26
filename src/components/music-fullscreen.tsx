@@ -16,6 +16,7 @@ import { cn, formatTime } from '@/lib/utils';
 import { musicApi, trackCoverUrl, coverProxyUrl, MusicApiError } from '@/lib/music/api-client';
 import { useMusicPlayer } from '@/lib/music/player-store';
 import { playModeLabel } from '@/lib/music/player-core';
+import { hasNativeMedia } from '@/lib/shell-bridge';
 import { useMusicPlayerActions } from '@/components/music-player-actions';
 import type { MusicLyric } from '@/lib/types';
 import { SmartImage } from './smart-image';
@@ -78,12 +79,23 @@ function saveVizPrefs(prefs: VizPrefs) {
  * → 永远落入模拟模式；更严重的是若在退出时 close() 掉它，接管了 <audio> 输出的
  * 音频图被销毁，播放头会永久冻结（paused=false 但 currentTime 不动）——
  * 用户实测「点进播放器（沉浸模式）就不放了」。
- * 用 WeakMap 按 audio 元素缓存 ctx/analyser，跨开关复用、永不 close。
+ * 用 WeakMap 按 audio 元素缓存 ctx/analyser/outGain，跨开关复用、永不 close。
+ *
+ * 图形：source → analyser → outGain → destination。
+ * 壳内（nativeMedia）声音由原生 ExoPlayer 出，Web <audio> 不能静音（否则 analyser
+ * 恒为 0），改为把 outGain.gain 设 0 实现「听力上静音」；网页端 outGain=1 正常出声。
  */
-interface SharedAudioGraph { ctx: AudioContext; analyser: AnalyserNode }
+interface SharedAudioGraph { ctx: AudioContext; analyser: AnalyserNode; outGain: GainNode }
 const SHARED_AUDIO_GRAPH = new WeakMap<HTMLAudioElement, SharedAudioGraph>();
-/** 已被判定为「静音图」的元素：跨全屏开关复用，避免每次重入都先摆 1.5s 死柱再回落 */
-const SILENT_AUDIO_GRAPHS = new WeakSet<HTMLAudioElement>();
+/** 暴露给 player-bar：图已建立时用 outGain 控制静音，而不是把 audio 元素 muted */
+export function sharedAudioGraphOf(audio: HTMLAudioElement | null): SharedAudioGraph | undefined {
+  return audio ? SHARED_AUDIO_GRAPH.get(audio) : undefined;
+}
+/**
+ * 已被判定为「静音」的 (audio 元素, src) 组合。只在当前直链内记住，
+ * 换歌 / seek 换 src / 退出再进时自动重新评估，绝不永久锁死模拟模式。
+ */
+const SILENT_AUDIO_SOURCES = new WeakMap<HTMLAudioElement, string>();
 
 /** 环境色调色板（低饱和，按封面主色挑选） */
 interface AmbientPalette { hue: number; sat: number; name: string }
@@ -407,12 +419,20 @@ export function MusicFullscreen() {
       if (!audio) return;
       // 复用已建好的图：createMediaElementSource 对同一元素只能调一次
       const shared = SHARED_AUDIO_GRAPH.get(audio);
+      // 壳内听力静音由 outGain=0 负责，audio 元素本身必须保持未静音、音量 1，
+      // 否则送入 analyser 的信号恒为 0（createMediaElementSource 受 muted/volume 影响）。
+      audio.muted = false;
+      audio.volume = 1;
       if (shared) {
         ctx = shared.ctx;
         analyser = shared.analyser;
+        // 网页端音量/静音由 player-bar 的 outGain 逻辑维护，这里只在壳内强制静音；
+        // 不要在网页端覆盖成 1，否则用户调过的音量会被重置。
+        if (hasNativeMedia()) shared.outGain.gain.value = 0;
         // 浏览器自动播放策略下 ctx 可能被挂起，需要恢复
         if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
-        if (SILENT_AUDIO_GRAPHS.has(audio)) {
+        // 只在「同一首歌」内沿用静音判定；换 src 后给一次重新评估机会
+        if (SILENT_AUDIO_SOURCES.get(audio) === audio.currentSrc) {
           simulated = true;
           setAudioReactive(false);
         } else {
@@ -427,9 +447,12 @@ export function MusicFullscreen() {
           source = ctx.createMediaElementSource(audio);
           analyser = ctx.createAnalyser();
           analyser.fftSize = 128;
+          const outGain = ctx.createGain();
+          outGain.gain.value = hasNativeMedia() ? 0 : 1;
           source.connect(analyser);
-          analyser.connect(ctx.destination);
-          SHARED_AUDIO_GRAPH.set(audio, { ctx, analyser });
+          analyser.connect(outGain);
+          outGain.connect(ctx.destination);
+          SHARED_AUDIO_GRAPH.set(audio, { ctx, analyser, outGain });
           setAudioReactive(true);
         } catch {
           // 明确标注的模拟模式：不谎称是实时音频分析
@@ -456,13 +479,15 @@ export function MusicFullscreen() {
            * 若 playing 且连续 >1.5s 全零，认定实时分析不可用，回落模拟模式并改标注，
            * 绝不把死柱冒充「实时音频分析」。
            */
-          if (useMusicPlayer.getState().playing && sum === 0) {
+          const st = useMusicPlayer.getState();
+          // 只在「用户想播 + 实际在播 + 没缓冲」时计数；暂停/切歌缓冲期不计，避免误判。
+          if (st.playing && st.wanting && !st.buffering && sum === 0) {
             zeroFrames += 1;
             if (zeroFrames >= ZERO_FRAMES_LIMIT) {
               simulated = true;
               setAudioReactive(false);
               const el = document.querySelector<HTMLAudioElement>('audio');
-              if (el) SILENT_AUDIO_GRAPHS.add(el);
+              if (el) SILENT_AUDIO_SOURCES.set(el, el.currentSrc);
             }
           } else {
             zeroFrames = 0;

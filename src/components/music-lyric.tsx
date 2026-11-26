@@ -147,11 +147,16 @@ export function MusicLyricView({
     const el = activeRef.current;
     const box = listRef.current;
     if (!el || !box) return;
-    // clientHeight 要扣掉上下留白（cinema 模式下有 padding-block），
-    // 否则当前句会被推到偏下的位置，视觉上「歌词跑到下面、上面空着」。
-    const style = typeof window === 'undefined' ? null : window.getComputedStyle(box);
-    const padT = style ? parseFloat(style.paddingTop) || 0 : 0;
-    const target = el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2 - padT;
+    /*
+     * 居中公式：不要减 padding-top。
+     *
+     * 实测（padding-top:100px 的滚动容器，首个子元素 offsetTop === 100）：
+     * offsetTop 是相对 offsetParent 的「border 内边」量的，**已经包含** padding-top。
+     * 旧实现又减了一次 padT，而沉浸歌词的 padding-block 是 42vh —— 等于滚动目标少了
+     * 42vh，当前句就落在屏幕下方（用户反复反馈的「歌词跑到下面」就是这么来的）。
+     * clientHeight 同样包含 padding，所以两者相减自洽，不加不减才对。
+     */
+    const target = el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2;
     box.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
   }, [active, followPaused]);
 

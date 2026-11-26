@@ -62,6 +62,7 @@ import {
   VolumeIcon,
 } from './music-icons';
 import { registerPlayerHandle } from './music-player-actions';
+import { sharedAudioGraphOf } from './music-fullscreen';
 import { MusicLyricPanel } from './music-lyric-panel';
 import { MusicQueuePanel } from './music-queue-panel';
 
@@ -542,11 +543,25 @@ export function MusicPlayerBar() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    // 壳内出声的是原生播放器：Web 端音量恒为 0，否则 muted 失效时会双声道
-    const shell = nativeMedia;
-    const eff = shell || muted ? 0 : volume;
-    audio.volume = eff > 1 ? 1 : eff < 0 ? 0 : eff;
-    audio.muted = muted || shell;
+    /**
+     * 共享音频图建立后，createMediaElementSource 的输出受元素 muted/volume 影响：
+     * 元素静音 ⇒ analyser 恒 0 ⇒ 可视化永远「模拟」。此时必须让元素保持未静音、
+     * 音量 1；壳内听力上的静音交给图里的 outGain.gain=0（见 music-fullscreen.tsx）。
+     * 图尚未建立（用户还没进过全屏）时维持原逻辑：壳内 Web <audio> 静音避免双声道。
+     */
+    const graph = sharedAudioGraphOf(audio);
+    if (graph) {
+      // 网页端音量/静音由 outGain 承担（analyser 在 gain 之前，信号不受影响）；
+      // 壳内 outGain=0，声音全部由原生 ExoPlayer 出。
+      graph.outGain.gain.value = nativeMedia ? 0 : (muted ? 0 : Math.max(0, Math.min(1, volume)));
+      audio.muted = false;
+      audio.volume = 1;
+    } else {
+      const shell = nativeMedia;
+      const eff = shell || muted ? 0 : volume;
+      audio.volume = eff > 1 ? 1 : eff < 0 ? 0 : eff;
+      audio.muted = muted || shell;
+    }
   }, [volume, muted, nativeMedia, track, src]);
 
   useEffect(() => {
