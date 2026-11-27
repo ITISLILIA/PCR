@@ -249,22 +249,42 @@
   text-shadow: 0 0 26px rgb(var(--ms-amb-1) / 0.5), 0 2px 16px rgb(0 0 0 / 0.45);
 }
 
-/* 逐字推进：正在唱的字放大发光（严格按 Enhanced LRC 字级时间戳） */
+/* 逐字推进：严格按真实 time/endTime 计算，字内连续擦除高亮。
+   --ms-word-progress 由 music-lyric.tsx 每帧按真实播放位置写入（0~1）；
+   暂停时 position 不变 → 进度冻结；seek 时立即同步；无任何独立 CSS 循环动画。 */
 .ms-word {
   display: inline-block;
   white-space: pre;
   transform-origin: 50% 60%;
+  backface-visibility: hidden;
   transition: color 180ms var(--ms-ease), transform 220ms var(--ms-ease),
     text-shadow 220ms var(--ms-ease);
 }
 
-.ms-word[data-current='true'] {
-  color: rgb(var(--ms-champagne));
-  transform: translate3d(0, -0.045em, 0) scale(1.075);
-  text-shadow: 0 0 18px rgb(var(--ms-champagne) / 0.42);
+/* 有真实持续的字：字内从左到右连续擦除（已唱段柔白 → 唱点香槟 → 未唱段暗白）。
+   没有 endTime 的字不带 data-continuous，走下方瞬时高亮，绝不伪造持续。 */
+.ms-word[data-continuous='true'] {
+  background-image: linear-gradient(
+    100deg,
+    rgb(var(--ms-soft-white)) 0%,
+    rgb(var(--ms-soft-white)) calc(var(--ms-word-progress, 0) * 100% - 6%),
+    rgb(var(--ms-champagne)) calc(var(--ms-word-progress, 0) * 100%),
+    rgb(var(--ms-soft-white) / 0.55) calc(var(--ms-word-progress, 0) * 100% + 14%),
+    rgb(var(--ms-soft-white) / 0.55) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
-.ms-word[data-sung='true'] { color: rgb(var(--ms-soft-white)); }
+.ms-word[data-current='true'] {
+  transform: translate3d(0, -0.04em, 0) scale(1.06);
+  text-shadow: 0 0 16px rgb(var(--ms-champagne) / 0.36);
+}
+/* 瞬时高亮（无 endTime）：只给颜色，不做渐变/缩放时长，避免伪造持续 */
+.ms-word[data-current='true']:not([data-continuous='true']) { color: rgb(var(--ms-champagne)); }
+.ms-word[data-current='true'][data-continuous='true'] { text-shadow: 0 0 14px rgb(var(--ms-champagne) / 0.3); }
+.ms-word[data-sung='true']:not([data-continuous='true']) { color: rgb(var(--ms-soft-white)); }
 
 /* 逐行模式：曝光式推进 —— --ms-progress 由真实播放位置算出，绝不按固定时长跑 */
 .ms-lyric-line[data-mode='line'][data-active='true'] {
@@ -684,12 +704,26 @@
 
 .ms-im-vizcontrols__inner {
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  min-height: 0;
+  overflow: hidden;
+}
+/* 每行独立 flex，紧凑不换行；三行（可视化 / 音源 / 音质）共享同一套 .ms-btn 视觉 */
+.ms-im-vizcontrols__line {
+  display: flex;
   flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
   gap: 0.25rem;
-  min-height: 0;
-  overflow: hidden;
+  white-space: nowrap;
+}
+.ms-im-vizcontrols__label {
+  font-size: 0.6875rem;
+  opacity: 0.6;
+  padding: 0 0.1rem;
 }
 .ms-im-vizcontrols .ms-btn {
   padding: 0.2rem 0.45rem;

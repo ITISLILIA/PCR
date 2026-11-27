@@ -35,6 +35,7 @@
 import type { MusicTrack, MusicUrlResult, MusicLyric } from '@/lib/types';
 import { fetchUpstream } from '@/lib/fetch-utils';
 import { builtinMusicSources } from './source-registry';
+import { lyricHashFromId } from './krc-source';
 
 /** 内部音源枚举：与 MusicTrack.source 一致 */
 export type MusicSourceKey = 'netease' | 'joox' | 'kuwo' | 'luoxue';
@@ -100,7 +101,8 @@ export const MUSIC_SOURCES: readonly MusicSourceMeta[] = (() => {
 })();
 
 /** 音源的 API 端点（从注册表取，供服务端适配器使用；未配置时回退常量） */
-export function musicSourceEndpoint(key: MusicSourceKey): string {
+export function musicSourceEndpoint(key: MusicSourceKey, override?: string): string {
+  if (override) return override;
   const entry = builtinMusicSources().find((s) => s.key === REGISTRY_KEY[key]);
   // 未配置时的回退常量：酷我指向 kuwoMusicApi，其余指向 gdstudio 聚合
   if (key === 'kuwo') return entry?.url || KUWO_API;
@@ -432,16 +434,18 @@ export interface SearchParams {
   keyword: string;
   page: number;
   limit: number;
+  /** 自定义音源 API 根地址覆盖（不传则用注册表内置端点） */
+  endpoint?: string;
 }
 
 export interface MusicAdapter {
   key: MusicSourceKey;
   /** 搜索曲目 */
   search(params: SearchParams): Promise<MusicTrack[]>;
-  /** 取播放直链（未做探测校验，由 server.ts 统一校验） */
-  resolveUrl(track: Pick<MusicTrack, 'id' | 'urlId' | 'source' | 'name' | 'artist'>, br: number): Promise<MusicUrlResult>;
-  /** 取歌词 */
-  lyric(track: Pick<MusicTrack, 'id' | 'lyricId' | 'source' | 'name' | 'artist'>): Promise<MusicLyric>;
+  /** 取播放直链（未做探测校验，由 server.ts 统一校验）；endpoint 为自定义源覆盖地址 */
+  resolveUrl(track: Pick<MusicTrack, 'id' | 'urlId' | 'source' | 'name' | 'artist'>, br: number, endpoint?: string): Promise<MusicUrlResult>;
+  /** 取歌词；endpoint 为自定义源覆盖地址 */
+  lyric(track: Pick<MusicTrack, 'id' | 'lyricId' | 'source' | 'name' | 'artist'>, endpoint?: string): Promise<MusicLyric>;
   /** 封面地址：能给现成 URL 就直接给，否则给出待解析的 picId */
   pic(picId: string, size?: number): PicSpec;
   /**
@@ -453,7 +457,7 @@ export interface MusicAdapter {
 
 // —— gdstudio 通道（两个音源共用取链逻辑） ——
 
-async function gdSearch(source: MusicSourceKey, keyword: string, count: number, page = 1): Promise<MusicTrack[]> {
+async function gdSearch(source: MusicSourceKey, keyword: string, count: number, page = 1, endpoint?: string): Promise<MusicTrack[]> {
   const sp = new URLSearchParams({
     types: 'search',
     source,
@@ -461,7 +465,7 @@ async function gdSearch(source: MusicSourceKey, keyword: string, count: number, 
     count: String(Math.min(50, Math.max(1, count))),
     pages: String(Math.max(1, page)),
   });
-  const data = await upstreamJson<GdTrack[] | { detail?: string }>(GD_API + '?' + sp.toString());
+  const data = await upstreamJson<GdTrack[] | { detail?: string }>((endpoint || GD_API) + '?' + sp.toString());
   if (!Array.isArray(data)) {
     const detail = (data as { detail?: string })?.detail;
     throw new Error(detail ? '音源不可用：' + detail : '音源返回格式异常');
@@ -482,9 +486,9 @@ interface GdUrlPayload {
   detail?: string;
 }
 
-async function gdUrl(source: MusicSourceKey, id: string, br: number): Promise<MusicUrlResult> {
+async function gdUrl(source: MusicSourceKey, id: string, br: number, endpoint?: string): Promise<MusicUrlResult> {
   const sp = new URLSearchParams({ types: 'url', source, id, br: String(br) });
-  const data = await upstreamJson<GdUrlPayload>(GD_API + '?' + sp.toString());
+  const data = await upstreamJson<GdUrlPayload>((endpoint || GD_API) + '?' + sp.toString());
   if (!data || typeof data !== 'object') return { br, error: '音源返回格式异常' };
   if (!data.url) {
     return {
@@ -500,6 +504,8 @@ interface GdLyricPayload {
   lyric?: string;
   lrc?: string | { lyric?: string };
   tlyric?: string | { lyric?: string };
+  /** 逐字歌词（网易云 YRC 原始文本 `[start,dur]字(rel,dur,0)...`）；实测 gdstudio 当前不返回此字段，仅做契约透传 */
+  yrc?: string | { lyric?: string };
   detail?: string;
 }
 
@@ -509,12 +515,13 @@ function pickLrc(v: string | { lyric?: string } | undefined): string | undefined
   return v.lyric;
 }
 
-async function gdLyric(source: MusicSourceKey, id: string): Promise<MusicLyric> {
+async function gdLyric(source: MusicSourceKey, id: string, endpoint?: string): Promise<MusicLyric> {
   const sp = new URLSearchParams({ types: 'lyric', source, id });
-  const data = await upstreamJson<GdLyricPayload>(GD_API + '?' + sp.toString());
+  const data = await upstreamJson<GdLyricPayload>((endpoint || GD_API) + '?' + sp.toString());
   return {
     lrc: pickLrc(data?.lyric) ?? pickLrc(data?.lrc),
     tlyric: pickLrc(data?.tlyric),
+    yrc: pickLrc(data?.yrc),
   };
 }
 
@@ -537,10 +544,10 @@ export interface KuwoSearchItem {
  * rid 形如 973001-C41E80A18D1448FA47086372999C7F43（纯字符串含连字符）。
  * 该接口不支持分页，limit 只做本地截断（对齐其它音源的上限语义）。
  */
-async function kuwoSearch(keyword: string, limit: number): Promise<MusicTrack[]> {
+async function kuwoSearch(keyword: string, limit: number, endpoint?: string): Promise<MusicTrack[]> {
   const sp = new URLSearchParams({ key: keyword });
   const data = await upstreamJson<{ data?: { list?: KuwoSearchItem[] } }>(
-    musicSourceEndpoint('kuwo') + '/kuwo/search/searchMusicBykeyWord?' + sp.toString(),
+    musicSourceEndpoint('kuwo', endpoint) + '/kuwo/search/searchMusicBykeyWord?' + sp.toString(),
     {},
     KUWO_TIMEOUT_MS
   );
@@ -572,6 +579,7 @@ export function normalizeKuwoTrack(raw: KuwoSearchItem): MusicTrack | null {
     picId: raw.pic ? String(raw.pic) : undefined,
     urlId: rid,
     lyricId: rid,
+    lyricHash: lyricHashFromId(rid),
     duration: kuwoDurationSeconds(raw.duration),
   };
 }
@@ -592,10 +600,10 @@ interface KuwoUrlPayload {
  * data.code 必须是 200 才有 url，否则降级（返回 error 而非抛错，走 server.ts 的候选回退）。
  * 直链来自酷狗 CDN（fsmobile.kugou.com），真实 mp3（ID3 v2.3.0，支持 Range 206）。
  */
-async function kuwoUrl(rid: string, br: number): Promise<MusicUrlResult> {
+async function kuwoUrl(rid: string, br: number, endpoint?: string): Promise<MusicUrlResult> {
   const sp = new URLSearchParams({ mid: rid });
   const data = await upstreamJson<KuwoUrlPayload>(
-    musicSourceEndpoint('kuwo') + '/kuwo/url?' + sp.toString(),
+    musicSourceEndpoint('kuwo', endpoint) + '/kuwo/url?' + sp.toString(),
     {},
     KUWO_TIMEOUT_MS
   );
@@ -616,10 +624,10 @@ interface KuwoLyricPayload {
  * 酷我歌词。GET /kuwo/lrc?musicId=<rid> → {data:{lrclist:[{time:'0',lineLyric:'...'}]}}。
  * time 是**秒字符串**；这里转成标准 LRC 文本（[mm:ss.xx]行）复用 MusicLyric.lrc 结构。
  */
-async function kuwoLyric(rid: string): Promise<MusicLyric> {
+async function kuwoLyric(rid: string, endpoint?: string): Promise<MusicLyric> {
   const sp = new URLSearchParams({ musicId: rid });
   const data = await upstreamJson<KuwoLyricPayload>(
-    musicSourceEndpoint('kuwo') + '/kuwo/lrc?' + sp.toString(),
+    musicSourceEndpoint('kuwo', endpoint) + '/kuwo/lrc?' + sp.toString(),
     {},
     KUWO_TIMEOUT_MS
   );
@@ -681,11 +689,11 @@ const LUOXUE_TIMEOUT_MS = 15000;
 /** 溯音 OIAPI 站点根（酷狗歌词 Kggc 等其它端点也挂在这里） */
 const OIAPI_ROOT = 'https://oiapi.net';
 
-async function oiapiFetch(n: number, msg: string, br: string): Promise<OiapiTrack | null> {
+async function oiapiFetch(n: number, msg: string, br: string, endpoint?: string): Promise<OiapiTrack | null> {
   const sp = new URLSearchParams({ msg, n: String(n), br });
   try {
     const data = await upstreamJson<{ code?: number; data?: OiapiTrack | null }>(
-      musicSourceEndpoint('luoxue') + '?' + sp.toString(),
+      musicSourceEndpoint('luoxue', endpoint) + '?' + sp.toString(),
       {},
       LUOXUE_TIMEOUT_MS
     );
@@ -698,9 +706,9 @@ async function oiapiFetch(n: number, msg: string, br: string): Promise<OiapiTrac
 }
 
 /** 并发取序号 1..N，按序去重合并（保持 OIAPI 的相关度顺序） */
-async function oiapiSearchRaw(keyword: string, slots: number, br: string): Promise<OiapiTrack[]> {
+async function oiapiSearchRaw(keyword: string, slots: number, br: string, endpoint?: string): Promise<OiapiTrack[]> {
   const ns = Array.from({ length: Math.min(slots, LUOXUE_PROBE_SLOTS) }, (_, i) => i + 1);
-  const settled = await Promise.all(ns.map((n) => oiapiFetch(n, keyword, br)));
+  const settled = await Promise.all(ns.map((n) => oiapiFetch(n, keyword, br, endpoint)));
   const out: OiapiTrack[] = [];
   const seen = new Set<string>();
   for (const item of settled) {
@@ -764,8 +772,8 @@ function oiapiBr(br: number): string {
   return br > 128 ? '320k' : '128k';
 }
 
-async function luoxueSearch(keyword: string, limit: number): Promise<MusicTrack[]> {
-  const raws = await oiapiSearchRaw(keyword, LUOXUE_PROBE_SLOTS, '320k');
+async function luoxueSearch(keyword: string, limit: number, endpoint?: string): Promise<MusicTrack[]> {
+  const raws = await oiapiSearchRaw(keyword, LUOXUE_PROBE_SLOTS, '320k', endpoint);
   if (raws.length === 0) throw new Error('落雪音源返回为空（OIAPI 无结果或限流）');
   const cap = Math.min(20, Math.max(1, limit));
   const out: MusicTrack[] = [];
@@ -792,12 +800,12 @@ async function luoxueSearch(keyword: string, limit: number): Promise<MusicTrack[
   return out;
 }
 
-async function luoxueUrl(urlId: string, br: number, fallback?: { name?: string; artist?: string }): Promise<MusicUrlResult> {
+async function luoxueUrl(urlId: string, br: number, fallback?: { name?: string; artist?: string }, endpoint?: string): Promise<MusicUrlResult> {
   // urlId 只有裸 id（/api/music/url?id= 重建的 track 不带「|歌名|歌手」后缀）时，用 track 自带的歌名/歌手兜底
   const [id, name, artist] = urlId.includes('|') ? urlId.split('|') : [urlId, fallback?.name || '', fallback?.artist || ''];
   const msg = [name, artist].filter(Boolean).join(' ').trim() || fallback?.name || '';
   if (!msg) return { br, error: '落音乐源缺少查询关键词' };
-  const raws = await oiapiSearchRaw(msg, LUOXUE_PROBE_SLOTS, oiapiBr(br));
+  const raws = await oiapiSearchRaw(msg, LUOXUE_PROBE_SLOTS, oiapiBr(br), endpoint);
   // strict 匹配 id（qdy 源同款策略）；匹配不到回退第一条
   const hit = raws.find((r) => String(r.id) === id) || raws[0];
   if (!hit) return { br, error: '落雪音源未找到该曲目（可能已下架或限流）' };
@@ -832,10 +840,10 @@ export async function kugcLyric(lyricId: string | undefined, name?: string, arti
 
 export const luoxueAdapter: MusicAdapter = {
   key: 'luoxue',
-  search: ({ keyword, limit }) => luoxueSearch(keyword, limit),
-  resolveUrl: ({ urlId, id, name, artist }, br) => luoxueUrl(urlId || id, br, { name, artist: artist?.[0] }),
+  search: ({ keyword, limit, endpoint }) => luoxueSearch(keyword, limit, endpoint),
+  resolveUrl: ({ urlId, id, name, artist }, br, endpoint) => luoxueUrl(urlId || id, br, { name, artist: artist?.[0] }, endpoint),
   // 落雪本身无歌词通道 → 借溯音 OIAPI 的「酷狗歌词」按歌名+歌手搜（实测稻香/酸橙色信笺均命中）
-  lyric: ({ lyricId, name, artist }) => kugcLyric(lyricId, name, artist?.[0]),
+  lyric: ({ lyricId, name, artist }, endpoint) => endpoint ? Promise.resolve({}) : kugcLyric(lyricId, name, artist?.[0]),
   /**
    * oiapi 的 picture 一定是完整 URL（kwimg*.kuwo.cn/...）。
    * 曾经统一写成 pic(picId) => ({picId, source})，落雪结果被送去网易云 song detail
@@ -848,27 +856,27 @@ export const luoxueAdapter: MusicAdapter = {
 
 export const kuwoAdapter: MusicAdapter = {
   key: 'kuwo',
-  search: ({ keyword, limit }) => kuwoSearch(keyword, limit),
-  resolveUrl: ({ urlId, id }, br) => kuwoUrl(urlId || id, br),
-  lyric: ({ lyricId, id }) => kuwoLyric(lyricId || id),
+  search: ({ keyword, limit, endpoint }) => kuwoSearch(keyword, limit, endpoint),
+  resolveUrl: ({ urlId, id }, br, endpoint) => kuwoUrl(urlId || id, br, endpoint),
+  lyric: ({ lyricId, id }, endpoint) => kuwoLyric(lyricId || id, endpoint),
   // kuwo 搜索结果的 pic 已经是完整 URL，直接放 PicSpec.url 走前端封面链路
   pic: (picId) => (picId ? { url: picId } : null),
 };
 
 export const neteaseAdapter: MusicAdapter = {
   key: 'netease',
-  search: ({ keyword, page, limit }) => gdSearch('netease', keyword, limit, page),
-  resolveUrl: ({ urlId, id }, br) => gdUrl('netease', urlId || id, br),
-  lyric: ({ lyricId, id }) => gdLyric('netease', lyricId || id),
+  search: ({ keyword, page, limit, endpoint }) => gdSearch('netease', keyword, limit, page, endpoint),
+  resolveUrl: ({ urlId, id }, br, endpoint) => gdUrl('netease', urlId || id, br, endpoint),
+  lyric: ({ lyricId, id }, endpoint) => gdLyric('netease', lyricId || id, endpoint),
   // 网易云封面必须现取 album.picUrl（本地拼装公式已失效），交给 resolveTrackCover 走 song detail
   pic: (picId) => ({ picId, source: 'netease' }),
 };
 
 export const jooxAdapter: MusicAdapter = {
   key: 'joox',
-  search: ({ keyword, page, limit }) => gdSearch('joox', keyword, limit, page),
-  resolveUrl: ({ urlId, id }, br) => gdUrl('joox', urlId || id, br),
-  lyric: ({ lyricId, id }) => gdLyric('joox', lyricId || id),
+  search: ({ keyword, page, limit, endpoint }) => gdSearch('joox', keyword, limit, page, endpoint),
+  resolveUrl: ({ urlId, id }, br, endpoint) => gdUrl('joox', urlId || id, br, endpoint),
+  lyric: ({ lyricId, id }, endpoint) => gdLyric('joox', lyricId || id, endpoint),
   // joox 封面 id 是 16 位 hex，网易云的 base64 规则不适用 → 交给 types=pic 现取
   pic: (picId) => ({ picId, source: 'joox' }),
 };
@@ -1009,9 +1017,11 @@ export async function neteaseOfficialSearch(keyword: string, limit = 20): Promis
 /** 官方歌词接口（gdstudio 歌词失败时降级） */
 export async function neteaseOfficialLyric(id: string): Promise<MusicLyric> {
   const sp = new URLSearchParams({ id, lv: '-1', tv: '-1' });
-  const data = await upstreamJson<{ lrc?: { lyric?: string }; tlyric?: { lyric?: string } }>(
+  // 实测（2026-11，id=186016/25706282）：官方接口当前不返回 yrc；
+  // 这里保留契约字段，一旦上游给出即可透传，不伪造。
+  const data = await upstreamJson<{ lrc?: { lyric?: string }; tlyric?: { lyric?: string }; yrc?: { lyric?: string } }>(
     NETEASE_API + '/song/lyric?' + sp.toString(),
     { headers: neteaseHeaders() }
   );
-  return { lrc: data?.lrc?.lyric, tlyric: data?.tlyric?.lyric };
+  return { lrc: data?.lrc?.lyric, tlyric: data?.tlyric?.lyric, yrc: data?.yrc?.lyric };
 }

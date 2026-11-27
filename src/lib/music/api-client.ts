@@ -10,6 +10,7 @@
 
 import type {
   MusicTrack,
+  MusicSourceConfig,
   MusicUrlPayload,
   MusicLyric,
   MusicSearchType,
@@ -19,6 +20,8 @@ import type {
   MusicPlaylist,
 } from '@/lib/types';
 import type { AggregateItem } from './aggregate';
+import { db } from '@/lib/db';
+import { isBuiltinMusicSourceKey } from './source-registry';
 
 /**
  * 音源目录：这里刻意复制「网易云 / Joox / 酷我 / 落雪」四条元数据，而**不从** src/lib/music/sources.ts 引入。
@@ -70,6 +73,9 @@ export class MusicApiError extends Error {
 
 const UNAUTHORIZED_EVENT = 'libretv:unauthorized';
 
+/** 音源管理面板增删改后广播，听歌页据此刷新自定义源下拉（配置本身仍在 IndexedDB） */
+export const MUSIC_SOURCES_CHANGED_EVENT = 'libretv:music-sources-changed';
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
@@ -105,13 +111,100 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
  */
 export type { MusicUrlPayload };
 
+/**
+ * 兼容旧调用方的可选覆盖值。**新代码不得依赖它做路由**：
+ * 自定义源配置一律按曲目自己的 sourceKey / source 从 IndexedDB 现查，
+ * 这样刷新页面、切换选中源、列表增删改之后旧收藏/历史里的歌仍能正确取链/取词。
+ */
+let legacyActiveCustomSource: MusicSourceConfig | null = null;
+
+/** @deprecated 仅保留导出兼容；api-client 不再依赖这个单例决定 custom 参数 */
+export function setActiveCustomSource(source: MusicSourceConfig | null): void {
+  legacyActiveCustomSource = source && source.enabled !== false ? source : null;
+}
+
+/** @deprecated 仅保留导出兼容；实际生效值请从 IndexedDB 按曲目 key 读取 */
+export function getActiveCustomSource(): MusicSourceConfig | null {
+  return legacyActiveCustomSource;
+}
+
+/** 客户端音源 key（netease/joox/kuwo/luoxue）与服务端内置 key（gdstudio 等）都视为内置，不查库 */
+function isBuiltinSourceKey(key: string): boolean {
+  return isBuiltinMusicSourceKey(key) || CLIENT_MUSIC_SOURCES.some((s) => s.key === key);
+}
+
+/**
+ * 读取全部自定义音源配置（含停用项）。
+ * 这里直接读 Dexie 表而不是 listCustomMusicSources()：后者吞掉 IndexedDB 异常返回 []，
+ * 会让「配置读取失败」伪装成「没有自定义源」，进而丢掉 custom 参数静默回落到官方源。
+ * 读取失败必须抛出，由调用方给出明确错误。
+ */
+export async function loadCustomSources(): Promise<MusicSourceConfig[]> {
+  try {
+    return await db.customMusicSources.toArray();
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new MusicApiError('自定义音源配置读取失败：' + detail, 0);
+  }
+}
+
+/** 按 key 从 IndexedDB 查一条自定义源；内置 key 直接返回 null（完全不查库） */
+export async function lookupCustomSource(key: string | null | undefined): Promise<MusicSourceConfig | null> {
+  const k = (key || '').trim();
+  if (!k || isBuiltinSourceKey(k)) return null;
+  const list = await loadCustomSources();
+  return list.find((s) => s && s.key === k) ?? null;
+}
+
+/** 把自定义源配置写进查询参数（服务端会严格校验，非法值直接报错） */
+function attachCustom(sp: URLSearchParams, source?: MusicSourceConfig | null): void {
+  if (!source) return;
+  sp.set('custom', JSON.stringify({
+    key: source.key, name: source.name, url: source.url, type: source.type, enabled: source.enabled,
+    ...(source.searchTypes ? { searchTypes: source.searchTypes } : {}),
+  }));
+}
+
+/**
+ * 解析某首歌/某次搜索真正要用的自定义源。
+ * - 显式传入的 source（调用方自己查好的配置）优先，兼容既有 url/lyric/search 签名；
+ * - 否则按曲目自己的 key 现查 IndexedDB，与「当前选中源」解耦；
+ * - 内置 key 一律返回 null，不查库、不改变既有行为；
+ * - 查不到（已删除）或已停用一律抛错，绝不返回 null 让服务端把请求当官方源处理。
+ */
+async function resolveTrackCustom(
+  key: string | undefined,
+  explicit: MusicSourceConfig | null | undefined,
+  label: string
+): Promise<MusicSourceConfig | null> {
+  if (explicit !== undefined && explicit !== null) {
+    if (explicit.enabled === false) {
+      throw new MusicApiError('自定义音源「' + explicit.name + '」已停用，' + label + '失败', 0);
+    }
+    return explicit;
+  }
+  const k = (key || '').trim();
+  if (!k || isBuiltinSourceKey(k)) return null; // 内置：零 DB 访问
+  const hit = await lookupCustomSource(k);
+  if (!hit) {
+    throw new MusicApiError('自定义音源「' + k + '」已不存在（可能已删除），' + label + '失败', 0);
+  }
+  if (hit.enabled === false) {
+    throw new MusicApiError('自定义音源「' + hit.name + '」已停用，' + label + '失败', 0);
+  }
+  return hit;
+}
+
 export const musicApi = {
-  search: (params: { q: string; source?: string; page?: number; limit?: number; type?: MusicSearchType }, signal?: AbortSignal) => {
+  search: async (params: { q: string; source?: string; page?: number; limit?: number; type?: MusicSearchType; custom?: MusicSourceConfig | null }, signal?: AbortSignal) => {
     const sp = new URLSearchParams({ q: params.q });
     if (params.source) sp.set('source', params.source);
     if (params.page) sp.set('page', String(params.page));
     if (params.limit) sp.set('limit', String(params.limit));
     if (params.type) sp.set('type', params.type);
+    // 搜索时 source 参数即自定义 key：与选中源解耦，按它现查 IndexedDB
+    const custom = await resolveTrackCustom(params.source, params.custom, '搜索');
+    attachCustom(sp, custom);
     return request<MusicSearchResponse>('/api/music/search?' + sp.toString(), { signal });
   },
 
@@ -125,7 +218,7 @@ export const musicApi = {
     );
   },
 
-  url: (track: MusicTrack, br = 320, signal?: AbortSignal) => {
+  url: async (track: MusicTrack, br = 320, signal?: AbortSignal, custom?: MusicSourceConfig | null) => {
     const sp = new URLSearchParams({
       source: track.source,
       id: track.id,
@@ -136,11 +229,17 @@ export const musicApi = {
     });
     if (track.picId) sp.set('picId', track.picId);
     if (track.duration) sp.set('duration', String(track.duration));
+    attachCustom(sp, await resolveTrackCustom(track.sourceKey || track.source, custom, '取链'));
     return request<MusicUrlPayload>('/api/music/url?' + sp.toString(), { signal });
   },
 
-  lyric: (track: Pick<MusicTrack, 'id' | 'source' | 'lyricId'>, signal?: AbortSignal) => {
+  lyric: async (track: Pick<MusicTrack, 'id' | 'source' | 'sourceKey' | 'lyricId' | 'lyricHash' | 'name' | 'artist'>, signal?: AbortSignal, custom?: MusicSourceConfig | null) => {
     const sp = new URLSearchParams({ source: track.source, id: track.lyricId || track.id });
+    // Lead 补充：歌词 hash / 歌名 / 歌手必须原样透传（酷狗 KRC 与同名歌区分依赖它们）
+    if (track.lyricHash) sp.set('hash', track.lyricHash);
+    if (track.name) sp.set('name', track.name);
+    if (track.artist?.length) sp.set('artist', track.artist.join('/'));
+    attachCustom(sp, await resolveTrackCustom(track.sourceKey || track.source, custom, '获取歌词'));
     return request<{ lyric: MusicLyric; error?: string }>('/api/music/lyric?' + sp.toString(), { signal });
   },
 

@@ -15,8 +15,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cn, formatTime } from '@/lib/utils';
 import { musicApi, trackCoverUrl, coverProxyUrl, MusicApiError } from '@/lib/music/api-client';
 import { useMusicPlayer } from '@/lib/music/player-store';
+import { useAppStore } from '@/lib/store';
+import { enabledMusicSources } from '@/lib/music/source-registry';
 import { playModeLabel } from '@/lib/music/player-core';
 import { hasNativeMedia } from '@/lib/shell-bridge';
+import { audioOutputPlan } from '@/lib/music/audio-output';
+import { acquireAudioGraph, sharedAudioGraphOf as cachedAudioGraph, type AudioGraphCache, type SharedAudioGraph } from '@/lib/music/audio-graph';
 import { useMusicPlayerActions } from '@/components/music-player-actions';
 import type { MusicLyric } from '@/lib/types';
 import { SmartImage } from './smart-image';
@@ -50,6 +54,32 @@ type VizTheme = 'champagne' | 'amber' | 'cool';
 interface VizPrefs { mode: VizMode; theme: VizTheme; gain: number }
 const VIZ_STORAGE_KEY = 'ms-visualizer-prefs';
 const DEFAULT_VIZ_PREFS: VizPrefs = { mode: 'bars', theme: 'champagne', gain: 1 };
+
+/**
+ * 齿轮面板音源清单：注册表内置端点 → 用户可见/搜索接口使用的 key。
+ * 映射与 src/lib/music/sources.ts 的 REGISTRY_KEY 保持一致；只展示 enabled 的内置源。
+ * 注册表 key（gdstudio / netease-cloud / kuwo / luoxue）不是 /api/music/search
+ * 的直接参数，必须转成 client key，切换后才能在请求里看到新 source。
+ */
+const REGISTRY_TO_CLIENT_SOURCE: Record<string, 'netease' | 'joox' | 'kuwo' | 'luoxue'> = {
+  gdstudio: 'netease',
+  'netease-cloud': 'netease',
+  kuwo: 'kuwo',
+  luoxue: 'luoxue',
+};
+const MUSIC_SOURCE_CHOICES: { key: 'netease' | 'joox' | 'kuwo' | 'luoxue'; name: string }[] = (() => {
+  const out: { key: 'netease' | 'joox' | 'kuwo' | 'luoxue'; name: string }[] = [];
+  const seen = new Set<string>();
+  for (const src of enabledMusicSources()) {
+    const key = REGISTRY_TO_CLIENT_SOURCE[src.key];
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    // 名称取注册表里的短名；gdstudio 聚合名太长，面板里用更短的「网易云」
+    out.push({ key, name: key === 'netease' ? '网易云' : key === 'kuwo' ? '酷我' : key === 'luoxue' ? '落雪' : 'Joox' });
+  }
+  return out;
+})();
+const MUSIC_BITRATE_CHOICES = [128, 192, 320] as const;
 
 function loadVizPrefs(): VizPrefs {
   if (typeof window === 'undefined') return DEFAULT_VIZ_PREFS;
@@ -85,11 +115,10 @@ function saveVizPrefs(prefs: VizPrefs) {
  * 壳内（nativeMedia）声音由原生 ExoPlayer 出，Web <audio> 不能静音（否则 analyser
  * 恒为 0），改为把 outGain.gain 设 0 实现「听力上静音」；网页端 outGain=1 正常出声。
  */
-interface SharedAudioGraph { ctx: AudioContext; analyser: AnalyserNode; outGain: GainNode }
-const SHARED_AUDIO_GRAPH = new WeakMap<HTMLAudioElement, SharedAudioGraph>();
+const SHARED_AUDIO_GRAPH: AudioGraphCache = new WeakMap();
 /** 暴露给 player-bar：图已建立时用 outGain 控制静音，而不是把 audio 元素 muted */
 export function sharedAudioGraphOf(audio: HTMLAudioElement | null): SharedAudioGraph | undefined {
-  return audio ? SHARED_AUDIO_GRAPH.get(audio) : undefined;
+  return audio ? cachedAudioGraph(audio, SHARED_AUDIO_GRAPH) : undefined;
 }
 /**
  * 已被判定为「静音」的 (audio 元素, src) 组合。只在当前直链内记住，
@@ -176,6 +205,10 @@ export function MusicFullscreen() {
   const lyricSize = useMusicPlayer((s) => s.lyricSize);
   const lyricOffset = useMusicPlayer((s) => s.lyricOffset);
   const lyricBilingual = useMusicPlayer((s) => s.lyricBilingual);
+  /** 齿轮面板音源/音质：直接订阅全局设置 store，切换即持久化并影响下一次取链 */
+  const musicSourceKey = useAppStore((s) => s.musicSourceKey);
+  const musicBitrate = useAppStore((s) => s.musicBitrate);
+  const updateSettings = useAppStore((s) => s.updateSettings);
   const setFullscreen = useMusicPlayer((s) => s.setFullscreen);
   const setVolume = useMusicPlayer((s) => s.setVolume);
   const setMuted = useMusicPlayer((s) => s.setMuted);
@@ -404,7 +437,6 @@ export function MusicFullscreen() {
     if (!open) return;
     let ctx: AudioContext | null = null;
     let analyser: AnalyserNode | null = null;
-    let source: MediaElementAudioSourceNode | null = null;
     let raf = 0;
     let disposed = false;
     let simulated = false;
@@ -418,17 +450,32 @@ export function MusicFullscreen() {
       const audio = document.querySelector<HTMLAudioElement>('audio');
       if (!audio) return;
       // 复用已建好的图：createMediaElementSource 对同一元素只能调一次
-      const shared = SHARED_AUDIO_GRAPH.get(audio);
-      // 壳内听力静音由 outGain=0 负责，audio 元素本身必须保持未静音、音量 1，
-      // 否则送入 analyser 的信号恒为 0（createMediaElementSource 受 muted/volume 影响）。
-      audio.muted = false;
-      audio.volume = 1;
+      const shared = cachedAudioGraph(audio, SHARED_AUDIO_GRAPH);
+      const inShell = hasNativeMedia();
+      const store = useMusicPlayer.getState();
+      /**
+       * 图是否已接管该 audio 元素，决定元素与 outGain 谁承担音量：
+       *  - 已有图 / 建图成功：元素永远 unmuted + volume=1（analyser 拿到完整信号），
+       *    用户音量与静音全部由 outGain 承担，壳内 outGain 固定 0（听力静音交给原生播放器）。
+       *  - 尚无图且建图失败：维持旧逻辑，元素承担音量/静音，gain 不生效（不造成双声）。
+       *
+       * 关键：首次进全屏时 shared 为空，必须先用「无图」计划把元素设为安全值，
+       * 但建图成功后**必须重新按「有图」计划同步**——否则元素停在用户旧音量（30%），
+       * outGain 又停在旧计划值 1，静音进入时元素甚至还是 muted，analyser 恒 0。
+       */
+      const applyPlan = (graphExists: boolean) => {
+        const plan = audioOutputPlan(graphExists, inShell, store.muted, store.volume);
+        audio.muted = plan.elementMuted;
+        audio.volume = plan.elementVolume;
+        return plan;
+      };
+      applyPlan(Boolean(shared));
       if (shared) {
         ctx = shared.ctx;
         analyser = shared.analyser;
-        // 网页端音量/静音由 player-bar 的 outGain 逻辑维护，这里只在壳内强制静音；
-        // 不要在网页端覆盖成 1，否则用户调过的音量会被重置。
-        if (hasNativeMedia()) shared.outGain.gain.value = 0;
+        // 复用图分支也要重新同步一次：volume/muted 可能在图建立后被改过，
+        // 且首次建图若未走到接管同步（如旧版本的遗留状态）此处兜底修正。
+        shared.outGain.gain.value = applyPlan(true).gain;
         // 浏览器自动播放策略下 ctx 可能被挂起，需要恢复
         if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
         // 只在「同一首歌」内沿用静音判定；换 src 后给一次重新评估机会
@@ -439,27 +486,17 @@ export function MusicFullscreen() {
           setAudioReactive(true);
         }
       } else {
-        try {
-          const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-          if (!AC) throw new Error('no AudioContext');
-          ctx = new AC();
-          // 跨域音源无 CORS 时这里会静音或抛错——必须 try/catch
-          source = ctx.createMediaElementSource(audio);
-          analyser = ctx.createAnalyser();
-          analyser.fftSize = 128;
-          const outGain = ctx.createGain();
-          outGain.gain.value = hasNativeMedia() ? 0 : 1;
-          source.connect(analyser);
-          analyser.connect(outGain);
-          outGain.connect(ctx.destination);
-          SHARED_AUDIO_GRAPH.set(audio, { ctx, analyser, outGain });
+        const result = acquireAudioGraph(audio, { cache: SHARED_AUDIO_GRAPH });
+        if (result.graph) {
+          ctx = result.graph.ctx;
+          analyser = result.graph.analyser;
+          result.graph.outGain.gain.value = applyPlan(true).gain;
+          if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
           setAudioReactive(true);
-        } catch {
-          // 明确标注的模拟模式：不谎称是实时音频分析
+        } else {
           simulated = true;
           setAudioReactive(false);
-          try { ctx?.close(); } catch { /* noop */ }
-          ctx = null;
+          applyPlan(result.claimed);
         }
       }
       const draw = () => {
@@ -521,7 +558,6 @@ export function MusicFullscreen() {
       // createMediaElementSource 之后 <audio> 的输出只走这条图，断开 source 或关掉 ctx
       // 都会让元素输出丢失，播放头永久冻结（paused=false 但 currentTime 不动）——
       // 用户实测「点进播放器（沉浸模式）就不放了」。图建一次，之后只增删绘制循环。
-      void source;
       void data;
     };
     // 关键：不能依赖 segment。createMediaElementSource 对同一 audio 只能调用一次，
@@ -667,6 +703,8 @@ export function MusicFullscreen() {
           <MusicLyricView
             lrc={lyric.lrc}
             tlyric={lyric.tlyric}
+            yrc={lyric.yrc}
+            krc={lyric.krc}
             position={currentTime}
             loading={lyricLoading}
             error={lyricError}
@@ -786,42 +824,65 @@ export function MusicFullscreen() {
             onPointerDown={wakeControls}
             onFocusCapture={wakeControls}>
             <div className="ms-im-vizcontrols__inner">
-            <button type="button" className="ms-btn" data-tv-focusable
-              data-active={vizPrefs.mode === 'bars' ? 'true' : undefined}
-              onClick={() => setVizPrefs((p) => ({ ...p, mode: 'bars' }))}
-              aria-label="条形频谱" title="条形频谱">条形</button>
-            <button type="button" className="ms-btn" data-tv-focusable
-              data-active={vizPrefs.mode === 'ring' ? 'true' : undefined}
-              onClick={() => setVizPrefs((p) => ({ ...p, mode: 'ring' }))}
-              aria-label="环形频谱" title="环形频谱">环形</button>
-            <span className="ms-im-vizcontrols__sep" aria-hidden>·</span>
-            <button type="button" className="ms-btn" data-tv-focusable
-              data-active={vizPrefs.theme === 'champagne' ? 'true' : undefined}
-              onClick={() => setVizPrefs((p) => ({ ...p, theme: 'champagne' }))}
-              aria-label="封面色主题" title="封面派生色（无封面时为香槟金）">封面</button>
-            <button type="button" className="ms-btn" data-tv-focusable
-              data-active={vizPrefs.theme === 'amber' ? 'true' : undefined}
-              onClick={() => setVizPrefs((p) => ({ ...p, theme: 'amber' }))}
-              aria-label="琥珀主题" title="琥珀">琥珀</button>
-            <button type="button" className="ms-btn" data-tv-focusable
-              data-active={vizPrefs.theme === 'cool' ? 'true' : undefined}
-              onClick={() => setVizPrefs((p) => ({ ...p, theme: 'cool' }))}
-              aria-label="冷蓝主题" title="冷蓝">冷蓝</button>
-            <span className="ms-im-vizcontrols__sep" aria-hidden>·</span>
-            <label className="ms-im-vizcontrols__gain" title="灵敏度">
-              <span className="opacity-60">灵敏度</span>
-              <input type="range" min={0.6} max={2.4} step={0.1} value={vizPrefs.gain}
-                aria-label="可视化灵敏度" data-tv-focusable
-                onChange={(e) => setVizPrefs((p) => ({ ...p, gain: Number(e.target.value) }))}
-                className="ms-range w-20" />
-              <span className="tabular-nums opacity-60">{vizPrefs.gain.toFixed(1)}x</span>
-            </label>
-            <button type="button" className="ms-btn ms-btn--icon" data-tv-focusable
-              onClick={toggleVizFullscreen}
-              aria-label={vizFullscreen ? '退出可视化全屏' : '可视化全屏'}
-              title={vizFullscreen ? '退出可视化全屏' : '可视化全屏'}>
-              <ExpandIcon className="h-4 w-4" />
-            </button>
+              {/* 原有可视化选项：条形/环形、主题、灵敏度、可视化全屏（布局不动） */}
+              <div className="ms-im-vizcontrols__line">
+                <button type="button" className="ms-btn" data-tv-focusable
+                  data-active={vizPrefs.mode === 'bars' ? 'true' : undefined}
+                  onClick={() => setVizPrefs((p) => ({ ...p, mode: 'bars' }))}
+                  aria-label="条形频谱" title="条形频谱">条形</button>
+                <button type="button" className="ms-btn" data-tv-focusable
+                  data-active={vizPrefs.mode === 'ring' ? 'true' : undefined}
+                  onClick={() => setVizPrefs((p) => ({ ...p, mode: 'ring' }))}
+                  aria-label="环形频谱" title="环形频谱">环形</button>
+                <span className="ms-im-vizcontrols__sep" aria-hidden>·</span>
+                <button type="button" className="ms-btn" data-tv-focusable
+                  data-active={vizPrefs.theme === 'champagne' ? 'true' : undefined}
+                  onClick={() => setVizPrefs((p) => ({ ...p, theme: 'champagne' }))}
+                  aria-label="封面色主题" title="封面派生色（无封面时为香槟金）">封面</button>
+                <button type="button" className="ms-btn" data-tv-focusable
+                  data-active={vizPrefs.theme === 'amber' ? 'true' : undefined}
+                  onClick={() => setVizPrefs((p) => ({ ...p, theme: 'amber' }))}
+                  aria-label="琥珀主题" title="琥珀">琥珀</button>
+                <button type="button" className="ms-btn" data-tv-focusable
+                  data-active={vizPrefs.theme === 'cool' ? 'true' : undefined}
+                  onClick={() => setVizPrefs((p) => ({ ...p, theme: 'cool' }))}
+                  aria-label="冷蓝主题" title="冷蓝">冷蓝</button>
+                <span className="ms-im-vizcontrols__sep" aria-hidden>·</span>
+                <label className="ms-im-vizcontrols__gain" title="灵敏度">
+                  <span className="opacity-60">灵敏度</span>
+                  <input type="range" min={0.6} max={2.4} step={0.1} value={vizPrefs.gain}
+                    aria-label="可视化灵敏度" data-tv-focusable
+                    onChange={(e) => setVizPrefs((p) => ({ ...p, gain: Number(e.target.value) }))}
+                    className="ms-range w-20" />
+                  <span className="tabular-nums opacity-60">{vizPrefs.gain.toFixed(1)}x</span>
+                </label>
+                <button type="button" className="ms-btn ms-btn--icon" data-tv-focusable
+                  onClick={toggleVizFullscreen}
+                  aria-label={vizFullscreen ? '退出可视化全屏' : '可视化全屏'}
+                  title={vizFullscreen ? '退出可视化全屏' : '可视化全屏'}>
+                  <ExpandIcon className="h-4 w-4" />
+                </button>
+              </div>
+              {/* 音源：注册表 enabled 的内置源，写入 store 后下一次搜索/取链立即生效 */}
+              <div className="ms-im-vizcontrols__line" role="group" aria-label="音乐音源选择">
+                <span className="ms-im-vizcontrols__label">音源</span>
+                {MUSIC_SOURCE_CHOICES.map((src) => (
+                  <button key={src.key} type="button" className="ms-btn" data-tv-focusable
+                    data-active={musicSourceKey === src.key ? 'true' : undefined}
+                    aria-label={'音源：' + src.name} title={'音源：' + src.name}
+                    onClick={() => updateSettings({ musicSourceKey: src.key })}>{src.name}</button>
+                ))}
+              </div>
+              {/* 音质：写入 store.musicBitrate，取链走 musicBitrateOf() 即时生效 */}
+              <div className="ms-im-vizcontrols__line" role="group" aria-label="音乐音质选择">
+                <span className="ms-im-vizcontrols__label">音质</span>
+                {MUSIC_BITRATE_CHOICES.map((br) => (
+                  <button key={br} type="button" className="ms-btn" data-tv-focusable
+                    data-active={musicBitrate === br ? 'true' : undefined}
+                    aria-label={'音质 ' + br + ' kbps'} title={'音质 ' + br + ' kbps'}
+                    onClick={() => updateSettings({ musicBitrate: br })}>{br}k</button>
+                ))}
+              </div>
             </div>
           </div>
         </div>

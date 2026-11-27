@@ -29,16 +29,19 @@ const TvMusicStage = dynamic(() => import('@/components/tv-music-stage').then((m
   loading: () => <div className="h-40 rounded-2xl bg-chip animate-pulse" />,
 });
 import { useMusicPlayer } from '@/lib/music/player-store';
+import { useAppStore } from '@/lib/store';
 import { aggregateTracks, AGGREGATE_SOURCE_NAME, type AggregateItem, type AggregateMeta } from '@/lib/music/aggregate';
 import { useFavoriteMap, useMusicPlayerActions, useIsTvViewport } from '@/components/music-player-actions';
 import {
   musicApi,
   MusicApiError,
+  loadCustomSources,
+  MUSIC_SOURCES_CHANGED_EVENT,
   CLIENT_MUSIC_SOURCES as MUSIC_SOURCES,
-  normalizeClientSourceKey as normalizeMusicSourceKey,
   clientSourceHasCharts,
   type ClientMusicSourceKey as MusicSourceKey,
 } from '@/lib/music/api-client';
+import type { MusicSourceConfig } from '@/lib/types';
 import { EmptyState, ErrorState, LoadingState } from '@/components/states';
 import { useToast } from '@/components/toast';
 import { cn, formatRelativeTime, formatTime } from '@/lib/utils';
@@ -64,6 +67,18 @@ type Tab = 'search' | 'charts' | 'recommend' | 'favorites' | 'history' | 'playli
 
 /** 聚合搜索的音源参与顺序（= 默认播放源优先级，kuwo 直链最稳） */
 const SEARCH_AGGREGATE_SOURCES: MusicSourceKey[] = ['kuwo', 'luoxue', 'netease', 'joox'];
+
+/** URL ?source= 解析：内置 key/别名归一，未知 key 原样保留（那是自定义源，绝不能压成 kuwo） */
+function sourceFromParam(raw: string | null | undefined): string {
+  const v = (raw || '').trim();
+  if (!v) return '';
+  const lower = v.toLowerCase();
+  if (lower === 'netease' || v === '网易云') return 'netease';
+  if (lower === 'joox') return 'joox';
+  if (lower === 'kuwo' || v === '酷我') return 'kuwo';
+  if (lower === 'luoxue' || v === '落雪') return 'luoxue';
+  return v;
+}
 
 /** 推荐区榜单 tab（netease 热歌/新歌/飙升/原创，顺序对应 charts 返回） */
 const RECOMMEND_TABS = ['热歌', '新歌', '飙升', '原创'] as const;
@@ -128,10 +143,17 @@ function MusicPageContent() {
   const isTv = useIsTvViewport();
 
   const urlQuery = searchParams.get('q') || '';
-  const urlSource = normalizeMusicSourceKey(searchParams.get('source'));
+  // urlSource 保留自定义 key 原样；只有内置 key/别名才归一，避免合法 custom 被压成 kuwo。
+  const urlSource = sourceFromParam(searchParams.get('source'));
   const urlTab = searchParams.get('tab') || '';
-
-  const [source, setSource] = useState<MusicSourceKey>(urlSource);
+  // 沉浸页齿轮 / 音源管理面板都写 store.musicSourceKey：这是唯一的选中状态。
+  // URL 显式带 ?source= 时优先 URL（分享链接场景），否则跟随持久化选择。
+  const persistedSource = useAppStore((s) => s.musicSourceKey);
+  const [source, setSource] = useState<string>(() =>
+    urlSource ? urlSource : persistedSource
+  );
+  // 自定义音源只在此处读一次列表（用于下拉按钮），实际取链/歌词仍由 api-client 按曲目 key 现查库。
+  const [customSources, setCustomSources] = useState<MusicSourceConfig[]>([]);
   // 默认 Tab：给了 ?q= 就搜索；否则有榜单的音源进「排行榜」，无榜单（酷我/Joox）直接进「搜索」，
   // 避免默认音源下首屏就显示「该音源暂无排行榜」这种空页。
   const [tab, setTab] = useState<Tab>(() => {
@@ -168,6 +190,40 @@ function MusicPageContent() {
 
   const abortRef = useRef<AbortController | null>(null);
   const currentTrack = useMusicPlayer((s) => s.track);
+
+  // 沉浸页齿轮面板切换音源后，store 变化立即同步到搜索/榜单状态；
+  // 若已有搜索词则重新搜索（下一次取链自然用新音源），无需重启页面。
+  useEffect(() => {
+    setSource(persistedSource);
+  }, [persistedSource]);
+  // URL 显式指定音源时（分享链接 / 从别处跳转），让持久化状态与之一致。
+  // urlSource 已保留自定义 key 原样：?source=<customKey> 不会把合法 custom 覆盖成 kuwo。
+  useEffect(() => {
+    if (urlSource && persistedSource !== urlSource) {
+      useAppStore.getState().updateSettings({ musicSourceKey: urlSource });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlSource]);
+
+  // 自定义源列表：初次挂载 + 管理面板增删改（事件）后刷新，失败只提示、不静默清空。
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      void loadCustomSources()
+        .then((list) => {
+          if (!cancelled) setCustomSources(list.filter((s) => s.enabled !== false));
+        })
+        .catch(() => {
+          if (!cancelled) setCustomSources([]);
+        });
+    };
+    load();
+    window.addEventListener(MUSIC_SOURCES_CHANGED_EVENT, load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(MUSIC_SOURCES_CHANGED_EVENT, load);
+    };
+  }, []);
 
   // SONORA 键盘快捷键：空格播放暂停 / ←→ ±5s / ↑↓ 切歌 / L 歌词模式 / F 沉浸模式 / Esc 退出
   useEffect(() => {
@@ -227,8 +283,8 @@ function MusicPageContent() {
       const payload = JSON.parse(raw) as { kind?: string; title?: string; artist?: string; source?: string };
       if (payload.kind !== 'music' || !payload.title) return;
       if (payload.source) {
-        const src = normalizeMusicSourceKey(payload.source);
-        if (src && clientSourceHasCharts !== undefined) setSource(src);
+        const src = sourceFromParam(payload.source);
+        if (src) setSource(src);
       }
       pendingPushRef.current = { title: payload.title, artist: payload.artist };
       setKeyword(payload.title);
@@ -263,7 +319,7 @@ function MusicPageContent() {
 
   const favoritesMap = useFavoriteMap(visibleTracks);
 
-  const doSearch = useCallback(async (kw: string, src: 'auto' | MusicSourceKey) => {
+  const doSearch = useCallback(async (kw: string, src: 'auto' | string) => {
     const q = kw.trim();
     if (!q) {
       setError('请输入歌名、歌手或专辑');
@@ -294,7 +350,7 @@ function MusicPageContent() {
       // 聚合搜索：并发全部音源（allSettled，单源失败不拖垮整体），
       // 同名同歌手合并成一条、默认选直链最稳的源（kuwo > luoxue > netease > joox）。
       // 若指定了具体音源（src 非 'auto'），该源结果排最前（优先展示用户选择）。
-      const sources: MusicSourceKey[] = [src, ...SEARCH_AGGREGATE_SOURCES.filter((s) => s !== src)];
+      const sources: string[] = [src, ...SEARCH_AGGREGATE_SOURCES.filter((s) => s !== src)];
       const settled = await Promise.allSettled(
         sources.map((s) => musicApi.search({ q, source: s, limit: 50 }, controller.signal))
       );
@@ -441,13 +497,31 @@ function MusicPageContent() {
     void reloadLocal();
   }, [reloadLocal]);
 
-  // URL 驱动搜索：?q= 变化即搜
+  /**
+   * 首屏带 ?q= 时必须真的搜一次。
+   * 历史实现只比较 urlQuery !== keyword，而 keyword 的初值就是 urlQuery，
+   * 于是分享链接 / 音乐页刷新后的首次搜索永远不会触发（页面停在「搜索你想听的歌」）。
+   * 这里用一个只跑一次的 effect 补上首搜；之后的变化仍由下面的 effect 处理。
+   */
+  const initialUrlSearchRef = useRef(false);
+  useEffect(() => {
+    if (initialUrlSearchRef.current || !urlQuery) return;
+    initialUrlSearchRef.current = true;
+    setInput(urlQuery);
+    setKeyword(urlQuery);
+    setTab('search');
+    void doSearch(urlQuery, sourceFromParam(searchParams.get('source')));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // URL 驱动搜索：?q= 后续变化即搜
   useEffect(() => {
     if (urlQuery && urlQuery !== keyword) {
       setInput(urlQuery);
       setKeyword(urlQuery);
       setTab('search');
-      void doSearch(urlQuery, normalizeMusicSourceKey(searchParams.get('source')));
+      // 分享链接可能带自定义源 key：必须保留原样，不能被归一成内置 kuwo
+      void doSearch(urlQuery, sourceFromParam(searchParams.get('source')));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlQuery]);
@@ -462,11 +536,12 @@ function MusicPageContent() {
     setKeyword(q);
     setTab('search');
     void doSearch(q, source);
-    router.replace('/music?q=' + encodeURIComponent(q) + '&source=' + source, { scroll: false });
+    router.replace('/music?q=' + encodeURIComponent(q) + '&source=' + encodeURIComponent(source), { scroll: false });
   };
 
-  const switchSource = (next: MusicSourceKey) => {
+  const switchSource = (next: string) => {
     setSource(next);
+    useAppStore.getState().updateSettings({ musicSourceKey: next });
     setResults([]);
     setChartList([]);
     setSearched(false);
@@ -625,6 +700,23 @@ function MusicPageContent() {
                   role="tab"
                   aria-selected={source === s.key}
                   data-tv-focusable
+                  onClick={() => switchSource(s.key)}
+                  className={cn(
+                    'px-2.5 py-1 rounded-full text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+                    source === s.key ? 'bg-accent text-on-accent' : 'bg-chip text-muted hover:text-content'
+                  )}
+                >
+                  {s.name}
+                </button>
+              ))}
+              {customSources.map((s) => (
+                <button
+                  key={s.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={source === s.key}
+                  data-tv-focusable
+                  title={s.url}
                   onClick={() => switchSource(s.key)}
                   className={cn(
                     'px-2.5 py-1 rounded-full text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',

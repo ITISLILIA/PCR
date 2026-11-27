@@ -5,6 +5,9 @@ import {
   mergeTranslation,
   findActiveLine,
   plainLyricLines,
+  parseSyncedLyric,
+  parseYrc,
+  parseKrc,
 } from './lrc-parse';
 
 describe('parseLrc 基础解析', () => {
@@ -163,6 +166,210 @@ describe('非标准时间标签（真实上游数据）', () => {
     const { lines } = parseLrc('[00:10.00-1][00:20.00-3] 副歌');
     expect(lines.map((l) => Math.round(l.time))).toEqual([10, 20]);
     expect(lines.map((l) => l.text)).toEqual(['副歌', '副歌']);
+  });
+});
+
+describe('YRC 标准文本解析（公开格式规范，无真实上游样本）', () => {
+  // 格式依据：Lyricify 歌词指南 https://docs.lyricify.app/lyrics/guide/
+  // 与 home-lb 文档 https://github.com/sxlb/home-lb/blob/master/docs/09-lyrics.md
+  // `[startMs,durMs]字(relMs,durMs,0)...`
+  // 标准 YRC 字标签的 start 是绝对毫秒，不是行内相对偏移
+  const YRC = [
+    '[ti:测试]',
+    '[1234,3000](1234,600,0)故(1834,600,0)事(2434,600,0)的(3034,600,0)小(3634,600,0)黄(4234,600,0)花',
+    '[5000,2000](5000,900,0)从(5900,1100,0)出(7000,900,0)生',
+  ].join('\n');
+
+  it('解析字级 time/endTime（毫秒→秒，endTime 来自真实 duration）', () => {
+    const r = parseYrc(YRC);
+    expect(r).not.toBeNull();
+    expect(r!.mode).toBe('word');
+    expect(r!.lines).toHaveLength(2);
+    const first = r!.lines[0];
+    expect(first.time).toBeCloseTo(1.234, 3);
+    expect(first.text).toBe('故事的小黄花');
+    expect(first.words).toHaveLength(6);
+    expect(first.words[0].time).toBeCloseTo(1.234, 3);
+    expect(first.words[0].endTime).toBeCloseTo(1.834, 3);
+    expect(first.words[1].time).toBeCloseTo(1.834, 3);
+    expect(first.words[5].endTime).toBeCloseTo(4.834, 3);
+    expect(first.endTime).toBeCloseTo(4.834, 3);
+  });
+
+  it('字块中间的空格按原样保留（不把 hello world 拼成 helloworld）', () => {
+    const synced = parseSyncedLyric(
+      undefined,
+      undefined,
+      '[10000,1000](10000,400,0)hello (10400,600,0)world'
+    );
+    expect(synced.mode).toBe('word');
+    expect(synced.lines[0].words[0].text).toBe('hello ');
+    expect(synced.lines[0].words[1].text).toBe('world');
+    expect(synced.lines[0].words[0].time).toBeCloseTo(10, 3);
+    expect(synced.lines[0].words[1].time).toBeCloseTo(10.4, 3);
+  });
+
+  it('parseSyncedLyric 第三参 yrc-only（lrc 为空）也能出逐字', () => {
+    const synced = parseSyncedLyric(undefined, undefined, YRC);
+    expect(synced.mode).toBe('word');
+    expect(synced.lines[0].words.length).toBeGreaterThan(1);
+    expect(synced.lines[0].words[0].endTime).toBeDefined();
+  });
+
+  it('单块 yrc-only（mode=line）保留有效行，不让合法 YRC 被丢空', () => {
+    // 单行仅一个字级标签：parseYrc 返回 mode='line'（未达逐字阈值），但行本身有效。
+    const yrc = '[1000,1500](1000,500,0)我';
+    expect(parseYrc(yrc)?.mode).toBe('line');
+    const synced = parseSyncedLyric(undefined, undefined, yrc);
+    expect(synced.mode).toBe('line');
+    expect(synced.lines).toHaveLength(1);
+    expect(synced.lines[0].time).toBeCloseTo(1, 3);
+    expect(synced.lines[0].text).toBe('我');
+    expect(synced.lines[0].words[0].time).toBeCloseTo(1, 3);
+    expect(synced.lines[0].words[0].endTime).toBeCloseTo(1.5, 3);
+  });
+
+  it('yrc 同时带 tlyric 时保留译文语义', () => {
+    const synced = parseSyncedLyric(undefined, '[00:01.234]故事的小黄花', YRC);
+    expect(synced.hasTranslation).toBe(true);
+    expect(synced.lines[0].translation).toBe('故事的小黄花');
+  });
+
+  it('offset 行参与字级时间校准', () => {
+    const synced = parseSyncedLyric(undefined, undefined, '[offset:234]\n' + YRC);
+    expect(synced.lines[0].time).toBeCloseTo(1.0, 3);
+    expect(synced.lines[0].words[0].time).toBeCloseTo(1.0, 3);
+  });
+
+  it('非法 / 混合 / 无字标签的 YRC 回退到 LRC 行级，不伪造字级', () => {
+    expect(parseYrc('not yrc')).toBeNull();
+    expect(parseYrc('{"lyrics":[{"time":1234}]}')).toBeNull();
+    const bad = '[1234,3000]故事的小黄花';
+    expect(parseYrc(bad)).toBeNull();
+    const fallback = parseSyncedLyric('[00:05.00]只有行级', null, bad);
+    expect(fallback.mode).toBe('line');
+    expect(fallback.lines[0].words).toEqual([]);
+  });
+
+  it('Enhanced LRC 同块多字不再均分：一个时间戳块一个 word', () => {
+    const synced = parseSyncedLyric('[00:10.00]<00:10.00>Hello world<00:11.00>again');
+    expect(synced.mode).toBe('word');
+    // 原实现会把 'Hello world' 按字数均分伪造时间；现在保留原始 chunk
+    expect(synced.lines[0].words[0].text).toBe('Hello world');
+    expect(synced.lines[0].words[0].time).toBeCloseTo(10, 3);
+    expect(synced.lines[0].words[0].endTime).toBeCloseTo(11, 3);
+    expect(synced.lines[0].words[1].text).toBe('again');
+    expect(synced.lines[0].words[1].endTime).toBeUndefined(); // 尾块无真实终点
+  });
+});
+
+describe('KRC 已解码逐字文本解析（真实 decodeContent 样本）', () => {
+  // 真实上游样本（酷狗开放接口 decodeContent，fmt=krc&decode=true）：
+  // 行标签 [lineStartMs,lineDurationMs] 为绝对时间；字标签 <relMs,durationMs,volume>
+  // 中 rel 是行内相对毫秒、duration 是真实持续，行 start + rel 才是字绝对时间。
+  const KRC = [
+    '[ti:泡沫]',
+    '[49874,3332]<0,383,0>吹<383,441,0>着<824,365,0>泡<1189,498,0>沫',
+    '[55210,2880]<0,420,0>阳<420,500,0>光<920,460,0>下'
+  ].join('\n');
+
+  it('解析真实 KRC：行绝对起点 + 字相对起点 → 绝对字时间，duration 作真实 endTime', () => {
+    const r = parseKrc(KRC);
+    expect(r).not.toBeNull();
+    expect(r!.mode).toBe('word');
+    expect(r!.lines).toHaveLength(2);
+    const first = r!.lines[0];
+    expect(first.time).toBeCloseTo(49.874, 3);
+    expect(first.text).toBe('吹着泡沫');
+    expect(first.words).toHaveLength(4);
+    expect(first.words[0].time).toBeCloseTo(49.874, 3);
+    expect(first.words[0].endTime).toBeCloseTo(50.257, 3);
+    expect(first.words[1].time).toBeCloseTo(50.257, 3);
+    expect(first.words[1].endTime).toBeCloseTo(50.698, 3);
+    expect(first.words[3].endTime).toBeCloseTo(51.561, 3);
+    expect(first.endTime).toBeCloseTo(51.561, 3);
+    const second = r!.lines[1];
+    expect(second.time).toBeCloseTo(55.21, 3);
+    expect(second.words[0].time).toBeCloseTo(55.21, 3);
+  });
+
+  it('第四参数 volume 可为空/非数字，按真实 KRC 容忍解析', () => {
+    const r = parseKrc('[1000,1000]<0,400,>ok<400,600,85>go');
+    expect(r).not.toBeNull();
+    expect(r!.lines[0].words).toHaveLength(2);
+    expect(r!.lines[0].words[0].text).toBe('ok');
+    expect(r!.lines[0].words[0].endTime).toBeCloseTo(1.4, 3);
+  });
+
+  it('字块内真实空格原样保留，不把 hello world 拼成 helloworld', () => {
+    const synced = parseSyncedLyric(undefined, undefined, undefined,
+      '[10000,1000]<0,400,0>hello <400,600,0>world');
+    expect(synced.mode).toBe('word');
+    expect(synced.lines[0].words[0].text).toBe('hello ');
+    expect(synced.lines[0].words[1].text).toBe('world');
+    expect(synced.lines[0].words[0].time).toBeCloseTo(10, 3);
+    expect(synced.lines[0].words[1].time).toBeCloseTo(10.4, 3);
+    expect(synced.lines[0].text).toBe('hello world');
+  });
+
+  it('多字一块保留原始块，绝不按字数均分或拆分', () => {
+    const synced = parseSyncedLyric(undefined, undefined, undefined,
+      '[20000,2000]<0,900,0>因为爱<900,1100,0>所以');
+    expect(synced.mode).toBe('word'); // 两块都有真实字级戳，覆盖达标；块本身仍原样保留
+    expect(synced.lines[0].words).toHaveLength(2);
+    expect(synced.lines[0].words[0].text).toBe('因为爱');
+    expect(synced.lines[0].words[0].endTime).toBeCloseTo(20.9, 3);
+    expect(synced.lines[0].words[1].text).toBe('所以');
+  });
+
+  it('单块 KRC 保留为有效行（mode=line，不丢空）', () => {
+    const krc = '[1000,1500]<0,500,0>我';
+    expect(parseKrc(krc)?.mode).toBe('line');
+    const synced = parseSyncedLyric(undefined, undefined, undefined, krc);
+    expect(synced.mode).toBe('line');
+    expect(synced.lines).toHaveLength(1);
+    expect(synced.lines[0].time).toBeCloseTo(1, 3);
+    expect(synced.lines[0].text).toBe('我');
+    expect(synced.lines[0].words).toHaveLength(1);
+    expect(synced.lines[0].words[0].time).toBeCloseTo(1, 3);
+    expect(synced.lines[0].words[0].endTime).toBeCloseTo(1.5, 3);
+  });
+
+  it('真实 KRC 优先于 YRC 与 LRC', () => {
+    const lrc = '[00:50.00]行级歌词';
+    const yrc = '[50000,2000](50000,1000,0)行(51000,1000,0)级';
+    const synced = parseSyncedLyric(lrc, null, yrc, KRC);
+    expect(synced.mode).toBe('word');
+    expect(synced.lines[0].text).toBe('吹着泡沫');
+    expect(synced.lines[0].words[0].text).toBe('吹');
+  });
+
+  it('坏 KRC 降级：先 YRC，YRC 也坏则 LRC，不伪造字级', () => {
+    expect(parseKrc('not krc')).toBeNull();
+    expect(parseKrc('{"lyrics":[]}')).toBeNull();
+    expect(parseKrc('[1234,3000]没有字标签')).toBeNull();
+    const yrc = '[50000,2000](50000,1000,0)行(51000,1000,0)级';
+    const withYrc = parseSyncedLyric('[00:50.00]行级', null, yrc, 'bad krc');
+    expect(withYrc.lines[0].text).toBe('行级');
+    expect(withYrc.lines[0].words.length).toBeGreaterThan(1);
+    const fallback = parseSyncedLyric('[00:50.00]只有行级', null, null, 'bad krc');
+    expect(fallback.mode).toBe('line');
+    expect(fallback.lines[0].words).toEqual([]);
+  });
+
+  it('KRC 带 tlyric 时按时间合并译文语义', () => {
+    const synced = parseSyncedLyric(undefined, '[00:49.874]吹着泡沫', undefined, KRC);
+    expect(synced.hasTranslation).toBe(true);
+    expect(synced.lines[0].translation).toBe('吹着泡沫');
+  });
+
+  it('脏 KRC 行混入有效行时跳过脏行、不抛错', () => {
+    const mixed = 'garbage line\n[1000,1000]<0,500,0>我<500,500,0>好\n[bad,data]x\n[3000,1000]<0,500,0>你<500,500,0>好';
+    expect(() => parseKrc(mixed)).not.toThrow();
+    const r = parseKrc(mixed);
+    expect(r).not.toBeNull();
+    expect(r!.lines).toHaveLength(2);
+    expect(r!.lines.map((l) => l.time)).toEqual([1, 3]);
   });
 });
 

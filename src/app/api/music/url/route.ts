@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { resolveMusicUrl, trackFromQuery, describeMusicError } from '@/lib/music/server';
 import { resolveTrackCover } from '@/lib/music/sources';
+import { parseCustomSourceParam } from '@/lib/music/custom-source-config';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -39,8 +40,12 @@ export async function GET(req: NextRequest) {
       picId: sp.get('picId'),
       duration: sp.get('duration'),
     });
+    const parsedCustom = parseCustomSourceParam(sp.get('custom'));
+    if (!parsedCustom.ok) {
+      return NextResponse.json({ sourceKey: '', id, br, error: parsedCustom.error }, { headers: { 'Cache-Control': 'no-store' } });
+    }
     // resolveMusicUrl 直接返回契约里的 MusicUrlResponse（含 sourceKey/id），无需再拼字段
-    const result = await resolveMusicUrl({ track, br });
+    const result = await resolveMusicUrl({ track, br, custom: parsedCustom.source });
     if (!result.url) {
       return NextResponse.json(
         { ...result, error: result.error || '该曲目暂无可用播放地址' },

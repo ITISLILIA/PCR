@@ -1,5 +1,6 @@
 import Dexie, { type EntityTable } from 'dexie';
-import type { MusicTrack, SourceConfig } from './types';
+import type { MusicTrack, MusicSourceConfig, SourceConfig } from './types';
+import { isBuiltinMusicSourceKey, validateCustomMusicSource } from './music/source-registry';
 // 仅类型引入：store.ts 运行时会引用本模块，反向只取类型不会形成运行时循环
 import type { LiveProbeEntry } from './store';
 import { PERSIST_KEY, flushPendingPersist } from './persist-storage';
@@ -97,6 +98,8 @@ export const db = new Dexie('libretv') as Dexie & {
   mediaFavorites: EntityTable<MediaFavoriteEntry, 'id'>;
   suggestCache: EntityTable<SuggestCacheEntry, 'q'>;
   musicIndexCache: EntityTable<MusicIndexEntry, 'id'>;
+  /** 用户自定义音乐音源（内置源不入库，保持只读） */
+  customMusicSources: EntityTable<MusicSourceConfig, 'key'>;
 };
 
 db.version(1).stores({
@@ -140,6 +143,11 @@ db.version(6).stores({
 // 只【新增】一张表，升级不动既有数据。
 db.version(7).stores({
   musicIndexCache: 'id, syncAt',
+});
+
+// v8：自定义音乐音源（只新增一张表，升级不动既有数据）
+db.version(8).stores({
+  customMusicSources: 'key, type, enabled',
 });
 
 export const MAX_HISTORY = 100;
@@ -273,6 +281,52 @@ export async function readMusicCache(): Promise<{ songs: MusicIndexEntry[]; sync
   } catch {
     return { songs: [], syncAt: 0 };
   }
+}
+
+// —— 用户自定义音乐音源（内置源只读，不入库） ——
+
+/** 读取全部自定义音源（含停用项，供管理 UI 列表展示） */
+export async function listCustomMusicSources(): Promise<MusicSourceConfig[]> {
+  try {
+    return await db.customMusicSources.toArray();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 新增 / 编辑自定义音源。
+ * 入库前强制走严格校验：非法 URL / 空名称 / 未知 type / 占用内置 key 一律拒绝，
+ * 避免旧版本或损坏的 IndexedDB 数据把非法源带入搜索链路。
+ */
+export async function saveCustomMusicSource(
+  input: MusicSourceConfig,
+  opts: { originalKey?: string } = {}
+): Promise<MusicSourceConfig> {
+  if (isBuiltinMusicSourceKey(input.key)) throw new Error('内置音源只读，不能修改');
+  const original = opts.originalKey ? await db.customMusicSources.get(opts.originalKey) : undefined;
+  if (opts.originalKey && !original) throw new Error('要编辑的音源不存在');
+  const others = (await listCustomMusicSources()).filter((s) => s.key !== (opts.originalKey ?? input.key));
+  const result = validateCustomMusicSource(input, { reservedKeys: others.map((s) => s.key) });
+  if (!result.ok) throw new Error(result.error);
+  const value = result.value;
+  if (opts.originalKey && opts.originalKey !== value.key) {
+    await db.customMusicSources.delete(opts.originalKey);
+  }
+  await db.customMusicSources.put(value);
+  return value;
+}
+
+/** 删除一条自定义音源（内置源不在此表，天然不受影响） */
+export async function deleteCustomMusicSource(key: string): Promise<void> {
+  if (isBuiltinMusicSourceKey(key)) throw new Error('内置音源只读，不能删除');
+  await db.customMusicSources.delete(key);
+}
+
+/** 切换自定义音源启用状态（search 链路会按 enabled 过滤） */
+export async function toggleCustomMusicSource(key: string, enabled: boolean): Promise<void> {
+  if (isBuiltinMusicSourceKey(key)) throw new Error('内置音源只读，不能修改');
+  await db.customMusicSources.update(key, { enabled });
 }
 
 /**

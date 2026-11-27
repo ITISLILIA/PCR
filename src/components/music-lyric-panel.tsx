@@ -57,7 +57,7 @@ export function MusicLyricPanel({ onClose, size }: { onClose: () => void; size?:
   }, [track]);
 
   // 实际同步能力：由解析器判定，UI 只做诚实展示
-  const capability = useMemo(() => parseSyncedLyric(lyric.lrc, lyric.tlyric), [lyric.lrc, lyric.tlyric]);
+  const capability = useMemo(() => parseSyncedLyric(lyric.lrc, lyric.tlyric, lyric.yrc, lyric.krc), [lyric.lrc, lyric.tlyric, lyric.yrc, lyric.krc]);
   const source = track?.source ? String(track.source) : null;
 
   const nudgeOffset = (delta: number) => {
@@ -139,6 +139,8 @@ export function MusicLyricPanel({ onClose, size }: { onClose: () => void; size?:
         <MusicLyricView
           lrc={lyric.lrc}
           tlyric={lyric.tlyric}
+          yrc={lyric.yrc}
+          krc={lyric.krc}
           position={position}
           loading={loading}
           error={error}

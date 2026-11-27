@@ -63,6 +63,8 @@ export function MusicStage() {
   // 歌词预览（标准模式右侧）：与沉浸模式共用一份解析与设置
   const [lrcText, setLrcText] = useState<string | null>(null);
   const [tlyricText, setTlyricText] = useState<string | null>(null);
+  const [yrcText, setYrcText] = useState<string | null>(null);
+  const [krcText, setKrcText] = useState<string | null>(null);
   const [lyricMode, setLyricMode] = useState<'word' | 'line' | 'plain'>('plain');
 
   useEffect(() => {
@@ -74,11 +76,15 @@ export function MusicStage() {
         if (cancelled) return;
         setLrcText(d.lyric?.lrc ?? null);
         setTlyricText(d.lyric?.tlyric ?? null);
+        setYrcText(d.lyric?.yrc ?? null);
+        setKrcText(d.lyric?.krc ?? null);
       })
       .catch(() => {
         if (cancelled) return;
         setLrcText(null);
         setTlyricText(null);
+        setYrcText(null);
+        setKrcText(null);
       });
     return () => {
       cancelled = true;
@@ -139,6 +145,8 @@ export function MusicStage() {
               <MusicLyricView
                 lrc={lrcText}
                 tlyric={tlyricText}
+                yrc={yrcText}
+                krc={krcText}
                 position={currentTime}
                 size={lyricSize}
                 offsetMs={lyricOffset}

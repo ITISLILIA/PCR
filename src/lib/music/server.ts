@@ -28,8 +28,11 @@ import type {
   MusicSearchResponse,
   MusicDetailResponse,
   MusicLyricResponse,
+  MusicSourceConfig,
 } from '@/lib/types';
 import { fetchUpstream } from '@/lib/fetch-utils';
+import { customSourceAdapterKey } from './custom-source-config';
+import { fetchKrc } from './krc-source';
 import {
   GD_API,
   MUSIC_SOURCE_KEYS,
@@ -187,26 +190,44 @@ export async function searchMusic(params: {
   source?: string | null;
   page?: number;
   limit?: number;
+  /** 用户自定义音源配置（来自 /api/music/search?custom=...）；复用已有协议适配器 + URL 覆盖 */
+  custom?: MusicSourceConfig | null;
 }): Promise<MusicSearchResult> {
   const keyword = (params.keyword || '').trim().slice(0, 100);
-  const source = normalizeMusicSourceKey(params.source);
+  // 自定义源：按 type 映射到已有适配器；未知类型明确拒绝，不静默降级
+  const customSource = params.custom ?? null;
+  const customAdapterKey = customSource ? customSourceAdapterKey(customSource.type) : null;
+  if (customSource && !customAdapterKey) {
+    return { list: [], source: 'netease', error: `不支持的自定义音源类型「${customSource.type}」` };
+  }
+  if (customSource && customSource.enabled === false) {
+    return { list: [], source: 'netease', error: '自定义音源已禁用，请先在音源管理中启用' };
+  }
+  const source: MusicSourceKey = customAdapterKey ?? normalizeMusicSourceKey(params.source);
+  const endpoint = customSource?.url;
   const page = Math.max(1, Math.min(20, Number(params.page) || 1));
   const limit = Math.max(1, Math.min(MUSIC_SEARCH_LIMIT, Number(params.limit) || 20));
   if (!keyword) return { list: [], source };
-  const cacheKey = 'search:' + source + ':' + keyword + ':' + page + ':' + limit;
+  const cacheKey = 'search:' + source + ':' + (endpoint || '') + ':' + keyword + ':' + page + ':' + limit;
   const cached = cacheGet<MusicTrack[]>(miscCache, cacheKey);
   if (cached) return { list: cached, source };
 
   try {
     const adapter = getAdapter(source);
-    const raw = await adapter.search({ keyword, page, limit });
-    const list = await attachSearchCovers(dedupeTracks(raw, MUSIC_SEARCH_LIMIT));
+    const raw = await adapter.search({ keyword, page, limit, endpoint });
+    const deduped = dedupeTracks(raw, MUSIC_SEARCH_LIMIT);
+    const list = customSource ? deduped : await attachSearchCovers(deduped);
     if (list.length > 0) {
       cacheSet(miscCache, cacheKey, list, LIST_CACHE_TTL_MS);
       return { list, source };
     }
   } catch {
     // 落到下面的官方备用通道
+  }
+
+  // 自定义协议失败时保留源身份，不能把官方结果改标为用户端点的结果。
+  if (customSource) {
+    return { list: [], source, error: '自定义音源暂时不可用或没有匹配结果，请检查接口配置' };
   }
 
   // 降级：网易云官方搜索（joox 搜不到时也用它兜底，避免空结果）
@@ -241,6 +262,7 @@ export async function searchMusicResponse(params: {
   type?: string | null;
   page?: number;
   limit?: number;
+  custom?: MusicSourceConfig | null;
 }): Promise<MusicSearchResponse> {
   const type = normalizeSearchType(params.type);
   const result = await searchMusic({
@@ -248,12 +270,18 @@ export async function searchMusicResponse(params: {
     source: params.source,
     page: params.page,
     limit: params.limit,
+    custom: params.custom,
   });
+  // 自定义源：把返回曲目的 sourceKey / source 改写成自定义 key，
+  // 这样前端播放时 musicApi.url/lyric 才能凭 sourceKey 命中并附上 custom 参数。
+  const list = params.custom
+    ? result.list.map((t) => ({ ...t, sourceKey: params.custom!.key, source: params.custom!.key }))
+    : result.list;
   const response: MusicSearchResponse = {
-    sourceKey: result.source,
+    sourceKey: params.custom?.key ?? result.source,
     type: 'song',
-    list: result.list,
-    total: result.list.length,
+    list,
+    total: list.length,
   };
   if (result.error) response.error = result.error;
   else if (type !== 'song') response.error = '当前音源仅支持歌曲搜索，已按歌曲展示结果';
@@ -363,12 +391,23 @@ export async function resolveMusicUrl(params: {
   probe?: typeof probeAudioUrl;
   /** 跨源回退开关：单测里关掉以免打真实网络 */
   crossSource?: boolean;
+  /** 用户自定义音源配置（自定义源取链用其 URL 覆盖内置端点） */
+  custom?: MusicSourceConfig | null;
 }): Promise<MusicUrlResponse> {
   const { track } = params;
   const br = Number(params.br) || 320;
   const probe = params.probe ?? probeAudioUrl;
   const allowCross = params.crossSource ?? true;
-  const cacheKey = 'url:' + track.source + ':' + track.id + ':' + br;
+  const customSource = params.custom ?? null;
+  const customAdapterKey = customSource ? customSourceAdapterKey(customSource.type) : null;
+  if (customSource && !customAdapterKey) {
+    return { sourceKey: track.sourceKey, id: track.id, br, error: `不支持的自定义音源类型「${customSource.type}」` };
+  }
+  if (customSource && customSource.enabled === false) {
+    return { sourceKey: track.sourceKey, id: track.id, br, error: '自定义音源已禁用，请先在音源管理中启用' };
+  }
+  const endpoint = customSource?.url;
+  const cacheKey = 'url:' + (customAdapterKey || track.source) + ':' + (endpoint || '') + ':' + track.id + ':' + br;
 
   const cached = urlCache.get(cacheKey);
   if (cached && cached.value.url && Date.now() <= cached.expiresAt) {
@@ -387,8 +426,9 @@ export async function resolveMusicUrl(params: {
   const task = (async (): Promise<MusicUrlResponse> => {
     const attempt = async (cand: { track: MusicTrack; br: number }): Promise<MusicUrlResponse | null> => {
       try {
-        const adapter = getAdapter(cand.track.source);
-        const result = await adapter.resolveUrl(cand.track, cand.br);
+        // 自定义源：强制使用按 type 映射的适配器 + 用户填写的端点，不用跨源回退
+        const adapter = customAdapterKey ? getAdapter(customAdapterKey) : getAdapter(cand.track.source);
+        const result = await adapter.resolveUrl(cand.track, cand.br, endpoint);
         if (!result.url) return null;
         const verdict = await probe(result.url);
         if (!verdict.ok) return null;
@@ -419,8 +459,8 @@ export async function resolveMusicUrl(params: {
       }
     }
 
-    // 交叉回退：同一首歌在另一个音源里的版本（版权差异导致的「网易云没货、落雪有」）
-    if (allowCross) {
+    // 自定义源不做跨源回退：用户选定的源必须「说到做到」，否则等于静默换源
+    if (allowCross && !customSource) {
       try {
         const cross = await findCrossSourceCandidates(track);
         for (const alt of cross) {
@@ -462,36 +502,63 @@ export function needsUrlRefresh(result: Pick<MusicUrlResult, 'expiresAt'>, now =
 
 // —— 歌词 ——
 
-export async function fetchMusicLyric(track: Pick<MusicTrack, 'id' | 'lyricId' | 'source' | 'name' | 'artist'>): Promise<MusicLyric> {
-  const key = 'lyric:' + track.source + ':' + (track.lyricId || track.id);
-  const cached = cacheGet<MusicLyric>(miscCache, key);
-  if (cached) return cached;
-  let out: MusicLyric = {};
+type LyricPayload = MusicLyric;
+
+/** 有任意一种歌词内容就算「有词」；yrc-only 是合法形态，不能被兜底覆盖。 */
+function hasLyricContent(lyric: LyricPayload | null | undefined): boolean {
+  if (!lyric) return false;
+  const has = (v: string | undefined): boolean => Boolean(v && v.trim());
+  return has(lyric.lrc) || has(lyric.tlyric) || has(lyric.rlyric) || has(lyric.yrc) || has(lyric.krc);
+}
+
+export async function fetchMusicLyric(
+  track: Pick<MusicTrack, 'id' | 'lyricId' | 'lyricHash' | 'source' | 'name' | 'artist'>,
+  custom?: MusicSourceConfig | null
+): Promise<MusicLyric> {
+  // 禁用的自定义源必须在任何适配器调用 / 出网之前明确拒绝：
+  // 旧实现只把 endpoint 置空，getAdapter() 仍会用默认端点发请求 —— 等于静默换源。
+  if (custom && custom.enabled === false) {
+    throw new Error('自定义音源已禁用，无法获取歌词');
+  }
+  const customAdapterKey = custom ? customSourceAdapterKey(custom.type) : null;
+  const endpoint = custom ? custom.url : undefined;
+  // 单一 cache key：有词结果（含 yrc-only）整体缓存；空结果不缓存，
+  // 上游恢复后下一次请求自然拿到新词，无需按响应类型分桶。
+  const key = 'lyric:' + (customAdapterKey || track.source) + ':' + (endpoint || '') + ':' +
+    (track.lyricId || track.id) + ':' + (track.lyricHash || '');
+  const cached = cacheGet<LyricPayload>(miscCache, key);
+  if (cached && hasLyricContent(cached)) return cached;
+  let out: LyricPayload = {};
   try {
-    out = await getAdapter(track.source).lyric(track);
+    out = (await getAdapter(customAdapterKey || track.source).lyric(track, endpoint)) as LyricPayload;
   } catch {
     out = {};
   }
-  if (!out.lrc && normalizeMusicSourceKey(track.source) === 'netease') {
-    // gdstudio 歌词通道挂了 → 官方接口
+  if (!hasLyricContent(out) && !customAdapterKey && normalizeMusicSourceKey(track.source) === 'netease') {
+    // gdstudio 歌词通道挂了 → 官方接口（自定义源不做官方兜底，避免静默换源）
     try {
-      out = await neteaseOfficialLyric(track.lyricId || track.id);
+      out = (await neteaseOfficialLyric(track.lyricId || track.id)) as LyricPayload;
     } catch {
       out = {};
     }
   }
+  if (!custom && track.source === 'kuwo' && !out.yrc && !out.krc) {
+    const krc = await fetchKrc(track);
+    if (krc) out = { ...out, krc };
+  }
   // 纯音乐 / 无歌词不缓存：上游偶发返回空，缓存空结果会让用户一直看不到词
-  if (out.lrc) cacheSet(miscCache, key, out, LYRIC_CACHE_TTL_MS);
+  if (hasLyricContent(out)) cacheSet(miscCache, key, out, LYRIC_CACHE_TTL_MS);
   return out;
 }
 
 /** 供 /api/music/lyric 使用 */
 export async function fetchMusicLyricResponse(
-  track: Pick<MusicTrack, 'id' | 'lyricId' | 'source' | 'name' | 'artist'>
+  track: Pick<MusicTrack, 'id' | 'lyricId' | 'lyricHash' | 'source' | 'name' | 'artist'>,
+  custom?: MusicSourceConfig | null
 ): Promise<MusicLyricResponse> {
   try {
-    const lyric = await fetchMusicLyric(track);
-    if (!lyric.lrc && !lyric.tlyric) return { lyric, error: '该曲目暂无歌词' };
+    const lyric = await fetchMusicLyric(track, custom);
+    if (!hasLyricContent(lyric as LyricPayload)) return { lyric, error: '该曲目暂无歌词' };
     return { lyric };
   } catch (err) {
     return { lyric: {}, error: describeMusicError(err) };

@@ -286,6 +286,8 @@ export interface MusicTrack {
   urlId?: string;
   /** 取歌词用的 id，缺省回退到 id */
   lyricId?: string;
+  /** 酷狗歌词内容 hash；与播放 id 独立 */
+  lyricHash?: string;
   /** 时长（秒），取不到时为 0 */
   duration: number;
 }
@@ -324,6 +326,15 @@ export interface MusicLyric {
   lrc?: string;
   tlyric?: string;
   rlyric?: string;
+  /**
+   * 逐字歌词（网易云 YRC 原始文本：`[startMs,durMs]字(relMs,durMs,0)...`，公开格式规范见
+   * https://docs.lyricify.app/lyrics/guide/ ，非本项目的实测上游样本）。
+   * 与 lrc 同级：上游有就透传，没有就留空。yrc-only（lrc/tlyric 为空）是合法的。
+   * 解析与降级见 lrc-parse.ts 的 parseSyncedLyric(lrc, tlyric, yrc, krc)。
+   */
+  yrc?: string;
+  /** 已解码 KRC：行绝对时间，字标签为行内相对毫秒与持续时长 */
+  krc?: string;
 }
 
 /** 取播放直链的结果：失败时不抛错，用 error 说明（中文） */

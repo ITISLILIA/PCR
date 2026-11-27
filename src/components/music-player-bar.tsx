@@ -63,6 +63,7 @@ import {
 } from './music-icons';
 import { registerPlayerHandle } from './music-player-actions';
 import { sharedAudioGraphOf } from './music-fullscreen';
+import { audioOutputPlan } from '@/lib/music/audio-output';
 import { MusicLyricPanel } from './music-lyric-panel';
 import { MusicQueuePanel } from './music-queue-panel';
 
@@ -550,18 +551,12 @@ export function MusicPlayerBar() {
      * 图尚未建立（用户还没进过全屏）时维持原逻辑：壳内 Web <audio> 静音避免双声道。
      */
     const graph = sharedAudioGraphOf(audio);
-    if (graph) {
-      // 网页端音量/静音由 outGain 承担（analyser 在 gain 之前，信号不受影响）；
-      // 壳内 outGain=0，声音全部由原生 ExoPlayer 出。
-      graph.outGain.gain.value = nativeMedia ? 0 : (muted ? 0 : Math.max(0, Math.min(1, volume)));
-      audio.muted = false;
-      audio.volume = 1;
-    } else {
-      const shell = nativeMedia;
-      const eff = shell || muted ? 0 : volume;
-      audio.volume = eff > 1 ? 1 : eff < 0 ? 0 : eff;
-      audio.muted = muted || shell;
-    }
+    // 统一职责：元素音量/静音与 outGain 只能有一方承担用户音量，
+    // 所有路径共用 audioOutputPlan，避免双重衰减或换曲后元素被重新静音。
+    const plan = audioOutputPlan(Boolean(graph), nativeMedia, muted, volume);
+    if (graph) graph.outGain.gain.value = plan.gain;
+    audio.muted = plan.elementMuted;
+    audio.volume = plan.elementVolume;
   }, [volume, muted, nativeMedia, track, src]);
 
   useEffect(() => {
@@ -650,8 +645,16 @@ export function MusicPlayerBar() {
     // 同时彻底降为 0 音量：部分机型 muted 属性被 ExoPlayer 抢焦点后会失效，
     // 出现"两个声音叠在一起"。
     if (audio) {
-      audio.muted = true;
-      audio.volume = 0;
+      /**
+       * 换曲（src 变化）时不能再无条件把元素静音：图建立后 analyser 需要元素有信号，
+       * 壳内听力静音由 outGain=0 负责。这里用与音量 effect 同一套计划，
+       * 保证「换歌后 analyser 恒 0」不再发生。
+       */
+      const graph = sharedAudioGraphOf(audio);
+      const plan = audioOutputPlan(Boolean(graph), nativeMedia, useMusicPlayer.getState().muted, useMusicPlayer.getState().volume);
+      if (graph) graph.outGain.gain.value = plan.gain;
+      audio.muted = plan.elementMuted;
+      audio.volume = plan.elementVolume;
     }
     /**
      * 同一首歌、原生已经在放同一条直链时不要再下发 media-play。

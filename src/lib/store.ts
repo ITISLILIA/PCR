@@ -45,6 +45,14 @@ export interface AppSettings {
    * 没有「无损/flac」档：那几家的 flac 接口实际给的仍是 320k mp3，标成无损是骗人的。
    */
   musicBitrate: 128 | 192 | 320;
+  /**
+   * 当前音乐搜索/取链音源的**唯一选中状态**。
+   * 既可以是内置 key（netease/joox/kuwo/luoxue），也可以是用户自定义音源的 key；
+   * 不要在 localStorage 里另存一份「生效音源」，也不要用模块级单例推断当前选择。
+   * 曲目实际走哪个源由它自己的 sourceKey 决定（见 api-client 的按曲目 IndexedDB 查询），
+   * 这里只表达「用户此刻选了哪个」；沉浸页齿轮与音源管理面板都写这里。
+   */
+  musicSourceKey: string;
   imageProxyMode: 'direct' | 'proxy' | 'custom';
   /** 用户是否在设置中主动选择过封面图加载方式；为 false 时部署者的 DEFAULT_IMAGE_MODE 默认值可生效 */
   imageProxyModeTouched: boolean;
@@ -352,6 +360,8 @@ export const useAppStore = create<AppState>()(
       recommendSourceTouched: false,
       autoplayNext: true,
       musicBitrate: 128,
+      // 默认酷我：与 api-client.ts 的 DEFAULT_CLIENT_MUSIC_SOURCE 一致（实测直链最稳）
+      musicSourceKey: 'kuwo',
       skipMarks: {},
       // 自动跳过默认开启，但只有用户真正标记过片段才生效
       autoSkipSegments: true,
@@ -996,6 +1006,7 @@ export const useAppStore = create<AppState>()(
         recommendSourceTouched: s.recommendSourceTouched,
         autoplayNext: s.autoplayNext,
         musicBitrate: s.musicBitrate,
+        musicSourceKey: s.musicSourceKey,
         skipMarks: s.skipMarks,
         autoSkipSegments: s.autoSkipSegments,
         imageProxyMode: s.imageProxyMode,

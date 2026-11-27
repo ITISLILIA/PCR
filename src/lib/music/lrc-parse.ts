@@ -223,6 +223,13 @@ export interface LrcWord {
   /** 该字开始时间（秒，已应用 offset） */
   time: number;
   text: string;
+  /**
+   * 该字结束时间（秒，已应用 offset）。**仅在有真实字级终点时存在**：
+   * - YRC 的 word.t（毫秒持续）→ time + t/1000；
+   * - Enhanced LRC → 同一行内下一个真实字时间戳；
+   * - 尾块没有下一个真实时间戳时不设，UI 必须按瞬时高亮处理，不得伪造到行尾。
+   */
+  endTime?: number;
 }
 
 /** 歌词实际具备的同步能力 */
@@ -263,36 +270,6 @@ const MIN_LINE_DURATION = 2.4;
 const MAX_LINE_DURATION = 12;
 /** 判定为「逐字」所需的最低覆盖率 */
 const WORD_MODE_THRESHOLD = 0.6;
-
-/**
- * 拉丁文/数字按词切分，CJK 按字切分。
- * 空格并入前一个单元，避免逐字高亮时出现孤立空格造成的视觉跳动。
- */
-function splitUnits(text: string): string[] {
-  const out: string[] = [];
-  let buf = '';
-  const flush = () => {
-    if (buf) {
-      out.push(buf);
-      buf = '';
-    }
-  };
-  for (const ch of text) {
-    const isCjk = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(ch);
-    const isSpace = /\s/.test(ch);
-    if (isCjk) {
-      flush();
-      out.push(ch);
-    } else if (isSpace) {
-      buf += ch;
-      flush();
-    } else {
-      buf += ch;
-    }
-  }
-  flush();
-  return out.filter((u) => u.length > 0);
-}
 
 /**
  * 解析单行的逐字时间戳，返回 null 表示该行没有可用的字级信息（降级整行高亮）。
@@ -343,13 +320,12 @@ function parseWordTimings(textPart: string): { words: LrcWord[]; plainText: stri
     if (!c.text) continue;
     plainText += c.text;
     if (c.time < 0) continue;
-    const units = splitUnits(c.text);
-    const nextStamp = normalized[i + 1];
-    // 一个时间戳块内若含多个字（英文单词），按字数均分时间，保证推进平滑
-    const span = nextStamp && nextStamp.time > c.time ? (nextStamp.time - c.time) / Math.max(1, units.length) : 0;
-    for (let u = 0; u < units.length; u += 1) {
-      words.push({ time: c.time + span * u, text: units[u] });
-    }
+    // 严格保留原始 timed chunk：一个时间戳块就是一个 word，绝不按字数均分伪造字级时间。
+    // 尾块的 endTime 用同一行内下一个真实字时间戳；没有下一戳时留 undefined（瞬时高亮）。
+    const next = normalized.slice(i + 1).find((n) => n.time >= 0);
+    const word: LrcWord = { time: c.time, text: c.text };
+    if (next && next.time > c.time) word.endTime = next.time;
+    words.push(word);
   }
   plainText = plainText.trim();
   if (!plainText || words.length < 2) return null;
@@ -361,14 +337,234 @@ function parseWordTimings(textPart: string): { words: LrcWord[]; plainText: stri
 }
 
 /**
+ * 解析网易云 YRC（逐字）文本。
+ *
+ * **格式依据（公开规范，非实测上游样本）**：
+ * - Lyricify 歌词格式指南 https://docs.lyricify.app/lyrics/guide/ ：
+ *   YRC 标准格式 `[start,duration](start,duration,0)Word (start,duration,0)word`，
+ *   start / duration 单位均为毫秒。
+ * - home-lb 歌词系统文档 https://github.com/sxlb/home-lb/blob/master/docs/09-lyrics.md ：
+ *   示例 `[1234,5678]这是(100,200,0)一(300,400,0)行...`，
+ *   行标签 `[start,duration]` + 字标签 `(start,duration[,volume])`，文字与标签可交替出现。
+ * 本轮没有拿到任何真实 YRC 上游样本；以下实现严格按上述公开格式，不臆造字段。
+ *
+ * 容错：跳过元信息行（[ti:]/[ar:]/[offset:]/JSON 元数据等）、格式异常行、时间非有限值。
+ * 无有效逐字行返回 null，调用方回退到 LRC 行级。
+ */
+export function parseYrc(raw: string | undefined | null): SyncedLyric | null {
+  if (!raw || typeof raw !== 'string') return null;
+
+  // 行标签：[startMs,durationMs]，后跟本行逐字内容（可能只有标签、无字 → 间奏）
+  const LINE_RE = /^\[(\d+),(\d+)\](.*)$/;
+  // 字标签：(startMs,durationMs[,volume])，start 是本行内的相对毫秒
+  const WORD_RE = /\((\d+),(\d+)(?:,\d+)?\)/g;
+  let offsetMs = 0;
+  for (const rawLine of raw.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const off = /^\[offset:([+-]?\d+)\]$/i.exec(line);
+    if (off) { offsetMs = parseInt(off[1], 10) || 0; break; }
+  }
+
+  const lines: SyncedLine[] = [];
+  for (const rawLine of raw.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = rawLine.replace(/\u00a0/g, ' ').trim();
+    if (!line) continue;
+    const m = LINE_RE.exec(line);
+    if (!m) continue; // 元信息 / JSON 行 / 脏数据一律跳过
+    const lineStartMs = parseInt(m[1], 10);
+    const lineDurationMs = parseInt(m[2], 10);
+    if (!Number.isFinite(lineStartMs) || !Number.isFinite(lineDurationMs)) continue;
+    const content = m[3] || '';
+    WORD_RE.lastIndex = 0;
+    const stamps: { time: number; duration: number; index: number; end: number }[] = [];
+    let wm: RegExpExecArray | null;
+    while ((wm = WORD_RE.exec(content)) !== null) {
+      const start = parseInt(wm[1], 10);
+      const duration = parseInt(wm[2], 10);
+      if (!Number.isFinite(start) || !Number.isFinite(duration) || duration <= 0) continue;
+      stamps.push({ time: start, duration, index: wm.index, end: wm.index + wm[0].length });
+    }
+    if (!stamps.length) continue; // 无字级时间戳的行不当成逐字（不伪造）
+
+    // 标准 YRC：字标签 (绝对startMs,durationMs,volume) 在前，文字紧随其后。
+    // 注意：与 KRC 不同，YRC 的字 start 是绝对毫秒，不能再加行 start。
+    const words: LrcWord[] = [];
+    let text = '';
+    for (let i = 0; i < stamps.length; i += 1) {
+      const st = stamps[i];
+      // 只取标签「之后、下一标签之前」的文字，严格按公开格式。不兼容无依据的文字在前写法。
+      const rawChunk = content.slice(st.end, i + 1 < stamps.length ? stamps[i + 1].index : content.length);
+      if (!rawChunk.trim()) continue; // 纯空白块跳过，但有效块保留原始空格（helloworld 会变 helloworld → 错）
+      const chunk = rawChunk;
+      const absStartSec = st.time / 1000;
+      const word: LrcWord = { time: Math.max(0, absStartSec - offsetMs / 1000), text: chunk };
+      // 真实 duration：字标签自带的 duration，不按字数均分、不猜尾块
+      word.endTime = Math.max(0, (st.time + st.duration) / 1000 - offsetMs / 1000);
+      words.push(word);
+      text += chunk;
+    }
+    if (!words.length) continue;
+    const last = words[words.length - 1];
+    // 行 endTime 取最后一个字的真实终点；YRC 每字都带 duration，故必然存在。
+    // 不拿 lineStart+duration 猜（那是 KRC 的相对语义，别混用）。
+    const lineEndSec = last.endTime ?? Math.max(0, lineStartMs / 1000 - offsetMs / 1000);
+    lines.push({
+      time: Math.max(0, lineStartMs / 1000 - offsetMs / 1000),
+      text: text.trim(),
+      words,
+      endTime: lineEndSec,
+      segment: 'verse',
+    });
+  }
+  if (!lines.length) return null;
+  lines.sort((a, b) => a.time - b.time);
+  const sung = lines.filter((l) => l.text.trim());
+  const withWords = sung.filter((l) => l.words.length > 1);
+  const coverage = sung.length > 0 ? withWords.length / sung.length : 0;
+  return {
+    lines,
+    meta: { offset: offsetMs },
+    mode: coverage >= WORD_MODE_THRESHOLD ? 'word' : 'line',
+    wordCoverage: coverage,
+    hasTranslation: false,
+  };
+}
+
+/**
+ * 解析已解码的酷狗 KRC 逐字文本。
+ *
+ * 真实上游样本（decodeContent，非推测）形如：
+ *   [49874,3332]<0,383,0>吹<383,441,0>着
+ * 行标签 [lineStartMs,lineDurationMs]：lineStartMs 是本行**绝对**起始毫秒。
+ * 字标签 <relMs,durationMs,volume>：relMs 是本行内**相对**毫秒，durationMs 是该字真实持续。
+ * 行 start + rel = 字的绝对起始时间；duration 直接作为该字 endTime 的来源。
+ * 文本紧跟字标签，可含真实空格（如 <0,400,0>hello <400,300,0>world），
+ * 一个标签一个块，块内文字原样保留、绝不按字数均分、不拆分多字块。
+ *
+ * 容错：跳过元信息 / 格式异常行 / 非有限时间；无有效逐字行返回 null（调用方降级）。
+ */
+export function parseKrc(raw: string | undefined | null): SyncedLyric | null {
+  if (!raw || typeof raw !== 'string') return null;
+
+  // 行标签：[绝对startMs,行durationMs]，后跟本行逐字内容（可能只有标签、无字 → 间奏）
+  const LINE_RE = /^\[(\d+),(\d+)\](.*)$/;
+  // 字标签：<行内相对startMs,durationMs[,volume]>；第四参数 volume 可能是 0/空
+  const WORD_RE = /<(\d+),(\d+)(?:,([^<>]*))?>/g;
+  const lines: SyncedLine[] = [];
+  for (const rawLine of raw.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    // 不在行级 trim 掉尾部空格：若最后一块本身是尾随空格，需要保留。
+    const line = rawLine.replace(/\u00a0/g, ' ').replace(/^[\t ]+/, '');
+    if (!line || !/^\[/.test(line)) continue;
+    const m = LINE_RE.exec(line);
+    if (!m) continue; // 元信息 / JSON / 脏数据跳过
+    const lineStartMs = parseInt(m[1], 10);
+    const lineDurationMs = parseInt(m[2], 10);
+    if (!Number.isFinite(lineStartMs) || !Number.isFinite(lineDurationMs)) continue;
+    const content = m[3] || '';
+    WORD_RE.lastIndex = 0;
+    const stamps: { rel: number; duration: number; index: number; end: number }[] = [];
+    let wm: RegExpExecArray | null;
+    while ((wm = WORD_RE.exec(content)) !== null) {
+      const rel = parseInt(wm[1], 10);
+      const duration = parseInt(wm[2], 10);
+      if (!Number.isFinite(rel) || !Number.isFinite(duration)) continue;
+      stamps.push({ rel, duration, index: wm.index, end: wm.index + wm[0].length });
+    }
+    if (!stamps.length) continue; // 无字级时间戳的行不伪造逐字
+
+    const words: LrcWord[] = [];
+    let text = '';
+    let monotonic = true;
+    for (let i = 0; i < stamps.length; i += 1) {
+      const st = stamps[i];
+      // 标签之后、下一标签之前的原始文本块，整体作为一个 word，不拆、不改空格。
+      const rawChunk = content.slice(st.end, i + 1 < stamps.length ? stamps[i + 1].index : content.length);
+      if (!rawChunk.trim()) continue; // 纯空白块跳过（无唱词）
+      const absStartSec = (lineStartMs + st.rel) / 1000;
+      const endSec = (lineStartMs + st.rel + st.duration) / 1000;
+      if (i > 0 && st.rel < stamps[i - 1].rel) monotonic = false;
+      words.push({ time: absStartSec, endTime: endSec, text: rawChunk });
+      text += rawChunk;
+    }
+    if (!words.length || !monotonic) continue;
+    const last = words[words.length - 1];
+    // 行 endTime 用最后一个字的真实终点；KRC 每字都带 duration，必然存在。
+    const lineEndSec = last.endTime ?? lineStartMs / 1000;
+    lines.push({
+      time: lineStartMs / 1000,
+      text: text.trim(),
+      words,
+      endTime: lineEndSec,
+      segment: 'verse',
+    });
+  }
+  if (!lines.length) return null;
+  lines.sort((a, b) => a.time - b.time);
+  const sung = lines.filter((l) => l.text.trim());
+  const withWords = sung.filter((l) => l.words.length > 1);
+  const coverage = sung.length > 0 ? withWords.length / sung.length : 0;
+  return {
+    lines,
+    meta: { offset: 0 },
+    mode: coverage >= WORD_MODE_THRESHOLD ? 'word' : 'line',
+    wordCoverage: coverage,
+    hasTranslation: false,
+  };
+}
+/**
  * 把 LRC 原文解析成带逐字能力的时间轴。
  *
  * 三种同步能力由返回值 mode 明确区分，UI 必须据此描述自己：
  * - 'word'  逐字：真实字级时间戳覆盖率 >= 60%，可字级高亮
  * - 'line'  逐行：只有行级时间戳，UI 不得声称逐字
  * - 'plain' 纯文本：无时间轴，按行静态展示，绝不伪造成同步歌词
+ *
+ * krc（可选）：已解码酷狗 KRC 原始文本（行绝对时间 + 字标签相对时间/真实 duration），
+ * 优先级高于 yrc / lrc：真实 KRC 有逐字能力时必须用它；坏 KRC 或空才降级到 YRC / LRC。
+ * yrc（可选）：网易云 YRC 原始文本（见 parseYrc 注释中的公开格式依据）。
+ * 即使字级覆盖率不足（mode='line'），有效行也会保留；YRC 解析失败（坏数据 / 字段缺失）才回退到 LRC 行级。
  */
-export function parseSyncedLyric(lrc?: string | null, tlyric?: string | null): SyncedLyric {
+export function parseSyncedLyric(lrc?: string | null, tlyric?: string | null, yrc?: string | null, krc?: string | null): SyncedLyric {
+  // 真实 KRC 优先：有效逐行结果（含 mode='line' 的单块歌词）也保留，不因未达阈值丢空；
+  // 坏 KRC / 空才降到 YRC，YRC 也坏才降到 LRC。
+  if (krc) {
+    const fromKrc = parseKrc(krc);
+    if (fromKrc) {
+      if (tlyric) {
+        const trans = parseLrc(tlyric).lines;
+        if (trans.length) {
+          const merged = mergeTranslation(fromKrc.lines as LrcLine[], trans);
+          return {
+            ...fromKrc,
+            lines: fromKrc.lines.map((line, i) => ({ ...line, translation: merged[i]?.translation })),
+            hasTranslation: true,
+          };
+        }
+      }
+      return fromKrc;
+    }
+  }
+  // 真实 YRC 优先：有效逐行结果（含 mode='line' 的单块 / 低覆盖率歌词）也保留，
+  // 不因未达到字级阈值而丢空；只有坏数据才回退到 LRC。
+  if (yrc) {
+    const fromYrc = parseYrc(yrc);
+    if (fromYrc) {
+      // 若同时给了 LRC 翻译，按时间合并进 YRC 行，保留译文语义（不丢 SyncedLine 字段）
+      if (tlyric) {
+        const trans = parseLrc(tlyric).lines;
+        if (trans.length) {
+          const merged = mergeTranslation(fromYrc.lines as LrcLine[], trans);
+          return {
+            ...fromYrc,
+            lines: fromYrc.lines.map((line, i) => ({ ...line, translation: merged[i]?.translation })),
+            hasTranslation: true,
+          };
+        }
+      }
+      return fromYrc;
+    }
+  }
+
   const parsed = parseLyricPair(lrc, tlyric);
   const meta = parsed.meta;
   const raw = lrc ?? '';
@@ -409,7 +605,11 @@ export function parseSyncedLyric(lrc?: string | null, tlyric?: string | null): S
     WORD_SPLIT_TAG.lastIndex = 0;
     const res = parseWordTimings(textPart);
     if (!res) continue;
-    const words = res.words.map((w) => ({ time: Math.max(0, w.time - offsetSec), text: w.text }));
+    const words = res.words.map((w) => ({
+      time: Math.max(0, w.time - offsetSec),
+      text: w.text,
+      ...(w.endTime !== undefined ? { endTime: Math.max(0, w.endTime - offsetSec) } : {}),
+    }));
     for (const t of times) {
       const key = String(Math.round(Math.max(0, t - offsetSec) * 1000));
       if (!wordByTime.has(key)) wordByTime.set(key, words);

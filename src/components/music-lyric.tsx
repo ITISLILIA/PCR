@@ -4,15 +4,22 @@
  * LRC 歌词视图（重构版）。
  *
  * 核心：三种同步能力由 parseSyncedLyric 的 mode 决定，UI 严格按实际能力渲染，绝不伪造：
- *  - 'word'  逐字：Enhanced LRC 带 <mm:ss.xx> 字级时间戳 → 字级高亮，严格按时间戳推进
+ *  - 'word'  逐字：Enhanced LRC / YRC / KRC 带真实字级时间戳 → 字级高亮，严格按时间戳推进
  *  - 'line'  逐行：标准 LRC 只有行级时间戳 → 整行高亮，UI 明确标注「逐行」，绝不声称逐字
  *  - 'plain' 纯文本：无时间轴 → 静态展示，不伪造成同步歌词
+ *
+ * 播放头性能/精度：
+ * - React 只按 4Hz 的真实 position 推进「当前行 / 当前字归属」；
+ * - 行内字边界与字内渐变由 rAF 直接改 active 行内 <span> 的 CSS 变量与 data-*，
+ *   不触发任何 React 全列表重渲染；React 渲染的 word span 属性保持稳定，绝不回写覆盖 rAF 的细粒度结果。
+ * - Web：直接读 <audio>.currentTime（非 native 且音频有效时）；
+ *   原生壳：用 useMusicPlayer 的 playing/currentTime，暂停冻结、seek 吸附、最多外推 550ms（见 lyric-clock.ts）。
  *
  * 其他：当前行居中、前后行透明度递减+极轻微模糊+纵向位移、手动滚动静默期、
  * 点击跳转（seek）、双语（原文主层+译文次层）、字号调节、偏移校准、来源显示。
  */
 
-import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import {
   effectivePosition,
@@ -24,6 +31,10 @@ import {
   type LyricSyncMode,
   type SyncedLine,
  } from '@/lib/music/lrc-parse';
+import { LyricClock } from '@/lib/music/lyric-clock';
+import { useMusicPlayer } from '@/lib/music/player-store';
+import { hasNativeMedia } from '@/lib/shell-bridge';
+import { getPlayerHandle } from './music-player-actions';
 
 export type LyricSize = 'normal' | 'large' | 'tv';
 
@@ -46,10 +57,53 @@ const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : us
 const LYRIC_WINDOW_LIMIT = 200;
 const LYRIC_WINDOW = 40;
 
+/**
+ * 逐字连续进度的前向兼容读取器。
+ *
+ * source-engineer 的契约：LrcWord { time, text, endTime? }（秒）；endTime 只在有真实
+ * 字级终止时间时存在，未知则瞬时高亮。这里用结构类型读取，兼容 endTime 尚未落地的
+ * 中间态。无 endTime 时用「下一个真实字时间戳」作为终点——那也是真实数据，不是均分；
+ * 行内最后一个字没有后续戳时返回 null → 只做瞬时高亮，绝不伪造持续。
+ */
+interface WordTiming { time: number; text: string; endTime?: number }
+function wordSpan(words: readonly WordTiming[], i: number): number | null {
+  const w = words[i];
+  if (!w) return null;
+  if (typeof w.endTime === 'number' && Number.isFinite(w.endTime) && w.endTime > w.time) {
+    return w.endTime - w.time;
+  }
+  const next = words[i + 1];
+  if (next && Number.isFinite(next.time) && next.time > w.time) return next.time - w.time;
+  return null;
+}
+
+/** 该字在当前时刻的连续进度 0~1；null 表示无真实持续（只能瞬时高亮） */
+function wordProgress(words: readonly WordTiming[], i: number, position: number): number | null {
+  const span = wordSpan(words, i);
+  if (span === null) return null;
+  return Math.max(0, Math.min(1, (position - words[i].time) / span));
+}
+
+/** 只在值真的变化时写 DOM，避免 rAF 每帧触发样式重算。 */
+function setDataAttr(el: HTMLElement, name: string, value: string | null): void {
+  if (el.getAttribute(name) === value) return;
+  if (value === null) el.removeAttribute(name);
+  else el.setAttribute(name, value);
+}
+
+function setCssVar(el: HTMLElement, name: string, value: string): void {
+  if (el.style.getPropertyValue(name) === value) return;
+  el.style.setProperty(name, value);
+}
+
 export interface MusicLyricViewProps {
   lrc?: string | null;
   tlyric?: string | null;
-  /** 当前播放位置（秒，取自真实音频时间） */
+  /** 逐字歌词（YRC，可选）：有真实逐字时间轴时才能进入逐字模式 */
+  yrc?: string | null;
+  /** 已解码酷狗 KRC（可选）：行绝对时间 + 字相对时间/真实 duration，优先级高于 YRC/LRC */
+  krc?: string | null;
+  /** 当前播放位置（秒，取自真实音频时间；可能为预览/offset，仅作无真值时的冻结回退） */
   position: number;
   loading?: boolean;
   error?: string | null;
@@ -82,6 +136,8 @@ export function syncModeLabel(mode: LyricSyncMode): string {
 export function MusicLyricView({
   lrc,
   tlyric,
+  yrc,
+  krc,
   position,
   loading,
   error,
@@ -96,28 +152,145 @@ export function MusicLyricView({
   onMode,
   className,
 }: MusicLyricViewProps) {
-  // 一份解析结果同时给出 mode / 字级时间轴 / 段落判定
-  const synced = useMemo(() => parseSyncedLyric(lrc, tlyric), [lrc, tlyric]);
+  // 一份解析结果同时给出 mode / 字级时间轴 / 段落判定（krc 优先级在 parseSyncedLyric 内）
+  const synced = useMemo(() => parseSyncedLyric(lrc, tlyric, yrc, krc), [lrc, tlyric, yrc, krc]);
   const lines = synced.lines;
   const mode = synced.mode;
 
   // 校准后的有效播放位置：切歌/暂停/继续/拖动进度都会立刻反映到这里
+  // 仅用于 React 的「当前行」判定；行内字边界由 rAF 按真实 word time 精确推进。
   const effPosition = effectivePosition(position, offsetMs);
-
   const active = useMemo(() => findActiveLine(synced.lines, effPosition), [synced, effPosition]);
-
   const activeLine = active >= 0 ? lines[active] : undefined;
-  const activeWordIndex = mode === 'word' ? findActiveWord(activeLine, effPosition) : -1;
   const segment = activeLine?.segment ?? 'verse';
 
-  // 曝光式逐行推进（仅逐行模式使用）：严格按真实播放位置推进，绝不按固定时长跑马灯
-  const progress = mode === 'line' ? lineProgress(activeLine, effPosition) : 0;
   const pulseKey = activeLine ? activeLine.time + ':' + active : 'none';
 
   const listRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef<HTMLParagraphElement>(null);
   const [followPaused, setFollowPaused] = useState(false);
   const resumeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // ---- 真实播放头：rAF 专用 ref（不进 state，不触发 React 渲染）----
+  const nativeRef = useRef(false);
+  const positionRef = useRef(position);
+  const clockRef = useRef(new LyricClock());
+  // 只在 store 真值变化时才 sample；同一真值内每帧 read() 做有界外推。
+  const lastStoreRef = useRef({ currentTime: Number.NaN, playing: false, duration: Number.NaN });
+  const activeWordsRef = useRef<readonly WordTiming[]>([]);
+  const activeLineRef = useRef<SyncedLine | undefined>(undefined);
+  const reducedMotionRef = useRef(false);
+
+  useIsomorphicLayoutEffect(() => { nativeRef.current = hasNativeMedia(); }, []);
+  useIsomorphicLayoutEffect(() => { positionRef.current = position; }, [position]);
+  useIsomorphicLayoutEffect(() => {
+    activeWordsRef.current = activeLine?.words ?? [];
+    activeLineRef.current = activeLine;
+  }, [activeLine]);
+
+  /**
+   * prefers-reduced-motion：只通过 data 属性暴露给 CSS（既有样式会去掉 lift/glow），
+   * 绝不停止 rAF 的真实高亮——减弱动效不等于关掉逐字同步。
+   */
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => {
+      reducedMotionRef.current = mq.matches;
+      const el = listRef.current;
+      if (!el) return;
+      if (mq.matches) el.dataset.reducedMotion = 'true';
+      else delete el.dataset.reducedMotion;
+    };
+    sync();
+    mq.addEventListener?.('change', sync);
+    return () => mq.removeEventListener?.('change', sync);
+  }, []);
+
+  /**
+   * 读真实播放位置（秒）。
+   * - 非 native：优先直接读常驻 <audio>.currentTime；只有音频有效（已有 metadata）才信它。
+   *   音频无效时退回传入 position 并冻结——绝不凭空外推一个假进度。
+   * - native：只读 useMusicPlayer 的 playing/currentTime，不信任外部传进来的
+   *   position（它可能是预览值或已含 offset）；暂停/seek/有界外推都交给 LyricClock。
+   */
+  const readRealPosition = useCallback((): number => {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!nativeRef.current) {
+      const audio = getPlayerHandle()?.audio() ?? null;
+      if (audio && audio.currentSrc && audio.readyState >= 1 && Number.isFinite(audio.currentTime)) {
+        return audio.currentTime;
+      }
+      return positionRef.current;
+    }
+    const st = useMusicPlayer.getState();
+    const last = lastStoreRef.current;
+    if (st.currentTime !== last.currentTime || st.playing !== last.playing || st.duration !== last.duration) {
+      lastStoreRef.current = { currentTime: st.currentTime, playing: st.playing, duration: st.duration };
+      // 新真值：seek/暂停/继续都会在这里立即吸附或冻结；同一真值的后续帧走 read()。
+      return clockRef.current.sample(st.currentTime, st.playing, now, st.duration);
+    }
+    return clockRef.current.read(now);
+  }, []);
+
+  /**
+   * 只改 active 行内 DOM：字边界用真实 word.time/endTime，字内渐变用 --ms-word-progress。
+   * 这里从不调用 setState，React 也不在每帧重渲染列表。
+   */
+  const applyPosition = useCallback((rawPosition: number) => {
+    const el = activeRef.current;
+    if (!el) return;
+    const t = effectivePosition(rawPosition, offsetMs);
+
+    if (mode === 'line') {
+      setCssVar(el, '--ms-progress', String(lineProgress(activeLineRef.current, t)));
+      return;
+    }
+    if (mode !== 'word') return;
+
+    const words = activeWordsRef.current;
+    if (!words.length) return;
+    const spans = el.querySelectorAll<HTMLElement>('.ms-word[data-index]');
+    if (!spans.length) return;
+
+    const activeWord = findActiveWord(activeLineRef.current, t);
+    const sungUpTo = activeWord === -2 ? words.length : activeWord + 1;
+    for (const span of spans) {
+      const i = Number(span.dataset.index);
+      if (!Number.isInteger(i) || i < 0 || i >= words.length) continue;
+      const continuous = wordSpan(words, i) !== null;
+      const current = i === activeWord;
+      setDataAttr(span, 'data-sung', i < sungUpTo ? 'true' : null);
+      setDataAttr(span, 'data-current', current ? 'true' : null);
+      setDataAttr(span, 'data-continuous', continuous ? 'true' : null);
+      const progress = current && continuous ? wordProgress(words, i, t) : null;
+      if (progress === null) {
+        if (span.style.getPropertyValue('--ms-word-progress')) span.style.removeProperty('--ms-word-progress');
+      } else {
+        setCssVar(span, '--ms-word-progress', progress.toFixed(4));
+      }
+    }
+  }, [mode, offsetMs]);
+
+  // rAF：只在播放显示周期内更新 DOM，不产生 React 提交。
+  useEffect(() => {
+    if (mode === 'plain') return;
+    let raf = 0;
+    const tick = () => {
+      applyPosition(readRealPosition());
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [mode, applyPosition, readRealPosition]);
+
+  // 切行/切歌/切 offset 后首帧前同步一次，避免等下一帧才出现高亮。
+  useIsomorphicLayoutEffect(() => {
+    applyPosition(readRealPosition());
+  }, [active, mode, synced, offsetMs, applyPosition, readRealPosition]);
+
+  // 暂停时立刻冻结：native 的 position/playing 变化会由 readRealPosition 看到并同步。
+  // Web 的 audio.paused 直接反映在 audio.currentTime 上，天然不会继续前进。
 
   const pauseFollow = useCallback(() => {
     setFollowPaused(true);
@@ -131,7 +304,7 @@ export function MusicLyricView({
   useEffect(() => {
     setFollowPaused(false);
     if (listRef.current) listRef.current.scrollTop = 0;
-  }, [lrc, tlyric]);
+  }, [lrc, tlyric, yrc, krc]);
 
   useEffect(() => {
     onSegment?.(segment);
@@ -242,13 +415,12 @@ export function MusicLyricView({
               data-segment={isActive ? line.segment : undefined}
               data-credit={cinema && isCreditLine(line.text) ? 'true' : undefined}
               data-clickable={canSeek ? 'true' : undefined}
-              style={isActive && mode === 'line' ? ({ ['--ms-progress' as string]: String(progress) } as CSSProperties) : undefined}
               onClick={() => {
                 if (onSeek && canSeek) onSeek(line.time);
               }}
               title={canSeek ? '点击从这里播放' : undefined}
             >
-              {renderLineText(line, mode, isActive, activeWordIndex)}
+              {renderLineText(line, mode, isActive)}
               {bilingual && line.translation && (
                 <span className="ms-lyric-trans">{line.translation}</span>
               )}
@@ -277,32 +449,30 @@ function ghostHeight(lines: readonly SyncedLine[], from: number, to: number): nu
 
 /**
  * 渲染一行歌词。
- * - 逐字模式：按 findActiveWord 把已唱/正在唱/未唱三段着色（严格按时间戳，非随机闪烁）；
+ * - 逐字模式：每个真实 word 渲染一个稳定 <span data-index>（属性交给 rAF 按真实时间写）；
  * - 逐行模式：整行高亮，绝不做字级渐变（否则等于谎称逐字）；
  * - 纯文本模式：静态文本。
+ *
+ * 注意：这里刻意不输出 data-sung/data-current/--ms-word-progress —— 若 React 每 250ms
+ * 重算这些值，就会把 rAF 在两帧之间写好的细粒度进度覆盖回 4Hz 台阶（渐变跳帧的根因）。
  */
-function renderLineText(
-  line: SyncedLine,
-  mode: LyricSyncMode,
-  isActive: boolean,
-  activeWordIndex: number
-) {
-  if (mode !== 'word' || line.words.length === 0 || !isActive || activeWordIndex < -1) {
+function renderLineText(line: SyncedLine, mode: LyricSyncMode, isActive: boolean) {
+  if (mode !== 'word' || line.words.length === 0 || !isActive) {
     return line.text || '\u00a0';
   }
-  // -2 表示整行已唱完：全部保留高亮
-  const sungUpTo = activeWordIndex === -2 ? line.words.length : activeWordIndex + 1;
+  const words = line.words as readonly WordTiming[];
   return (
     <>
-      {line.words.map((w, i) => {
-        const sung = i < sungUpTo;
-        const current = i === activeWordIndex;
-        return (
-          <span key={i} className="ms-word" data-sung={sung ? 'true' : undefined} data-current={current ? 'true' : undefined}>
-            {w.text}
-          </span>
-        );
-      })}
+      {words.map((w, i) => (
+        <span
+          key={i}
+          className="ms-word"
+          data-index={i}
+          data-continuous={wordSpan(words, i) !== null ? 'true' : undefined}
+        >
+          {w.text}
+        </span>
+      ))}
     </>
   );
 }
