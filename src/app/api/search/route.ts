@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { describeSourceError } from './describe-error';
 import { guardRequest } from '@/lib/api-guard';
 import { cmsRequestHeaders, filterRelevantResults, filterResultsForContent, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
@@ -51,6 +52,7 @@ function isTimeoutError(err: unknown): boolean {
   const candidates: unknown[] = [err, err instanceof Error ? err.cause : undefined];
   return candidates.some((e) => e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError'));
 }
+
 
 /**
  * 服务端聚合搜索：并行请求所有选中源，任一源失败不影响整体。
@@ -210,7 +212,20 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
       headers: cmsRequestHeaders(),
       signal: controller.signal,
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      // 403/503 常见两种完全不同的原因，报同一句「HTTP 403」会误导：
+      //   a) 源站真的坏了；
+      //   b) 出口 IP 被 Cloudflare 的人机验证拦住（返回 "Just a moment..." 挑战页）。
+      // 后者换出口（IPv6 / 代理 / 手机热点）往往立刻恢复，必须让用户看得出来。
+      const mitigated = res.headers.get('cf-mitigated') === 'challenge';
+      if (mitigated || res.status === 403 || res.status === 503) {
+        const body = mitigated ? '' : await res.text().catch(() => '');
+        if (mitigated || /just a moment|challenge-platform|cf-browser-verification|cf-chl/i.test(body.slice(0, 4000))) {
+          throw new Error('被 Cloudflare 人机验证拦截（该出口 IP 被拦，换网络或代理后可用）');
+        }
+      }
+      throw new Error(`HTTP ${res.status}`);
+    }
     return res.json();
   };
 
@@ -244,7 +259,7 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
           sourceKey: source.key,
           ok: false,
           list: [],
-          error: err instanceof Error ? err.message : '请求失败',
+          error: describeSourceError(err),
           timedOut: isTimeoutError(err),
         })
       );
@@ -254,7 +269,7 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
       sourceKey: source.key,
       ok: false,
       list: [],
-      error: err instanceof Error ? err.message : '请求失败',
+      error: describeSourceError(err),
       timedOut: isTimeoutError(err),
     });
   } finally {
