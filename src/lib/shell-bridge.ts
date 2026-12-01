@@ -12,6 +12,7 @@
  */
 
 import type { MediaMeta, ShellDeviceInfo, ShellPlatform } from './types';
+import { parseTrackSeq } from './music/native-track-sync';
 
 export type ShellMessageType =
   | 'media-play'
@@ -529,7 +530,10 @@ export function onMediaState(handler: (state: MediaStatePayload) => void): () =>
       reason: typeof payload.reason === 'string' ? payload.reason : undefined,
       queueCount: typeof payload.queueCount === 'number' ? payload.queueCount : undefined,
       queueIndex: typeof payload.queueIndex === 'number' ? payload.queueIndex : undefined,
-      trackSeq: typeof payload.trackSeq === 'number' ? payload.trackSeq : undefined,
+      // 原生 JSON.put 的是字符串（String.valueOf(trackChangeSeq)），只认 number 会让
+      // 「原生自动切歌」信号永远丢失，UI 只能靠会被队列重建污染的 queueIndex 猜，
+      // 于是自动连播后显示成上一首。这里兼容字符串数字。
+      trackSeq: parseTrackSeq(payload.trackSeq),
     });
   });
 }

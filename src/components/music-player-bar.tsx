@@ -43,6 +43,7 @@ import {
 import { hasNativeMedia, isShell, shellMediaPause, shellMediaPlay, shellMediaQueue, shellMediaSeek, shellMediaStop, shellMediaMeta, shellKeepAwake, onMediaState } from '@/lib/shell-bridge';
 import { diag } from '@/lib/diag-log';
 import { musicBitrateOf, nativeDurationSeconds, nativePositionSeconds } from '@/lib/music/media-units';
+import { resolveTrackChange } from '@/lib/music/native-track-sync';
 import { SmartImage } from './smart-image';
 import { useToast } from './toast';
 import {
@@ -133,7 +134,7 @@ export function MusicPlayerBar() {
   /** 重连锁时要续播到的位置（store 会被原生状态回写，不能当作续播依据） */
   const resumeAtRef = useRef<number | null>(null);
   /** 原生自动切歌序号：只处理一次，避免同一事件反复改写 store */
-  const nativeSeqRef = useRef(0);
+  const nativeSeqRef = useRef(-1); // -1 = 还没收到过原生 trackSeq
   /** 原生上一次回传的队列下标（-1 = 还没收到过），与 trackSeq 一起作为换歌判据。 */
   const nativeIdxRef = useRef(-1);
   /** 队列下发序号：异步取链期间用户切歌就作废旧结果 */
@@ -144,6 +145,12 @@ export function MusicPlayerBar() {
   const nativeSrcRef = useRef<string | null>(null);
   /** 原生是否已经在托管队列（托管后单曲下发一律跳过） */
   const nativeQueueLiveRef = useRef(false);
+  /**
+   * 上次下发整段队列时「当前曲目的身份 + 段基准」。
+   * 回前台 / 重取链会让 src 的签名参数变化，但如果曲目身份没变、直链指向同一资源，
+   * 就不能再下发整段（setMediaItems 会把播放头打回 0）。
+   */
+  const nativeQueuedKeyRef = useRef<string | null>(null);
   /** 队列里逐首的 LRC 原文（下标相对已下发的连续可播段） */
   const nativeLyricsRef = useRef<string[]>([]);
   /** 心跳日志节流：上次记录的状态与时间（详见 media-state 处理里的注释） */
@@ -345,6 +352,24 @@ export function MusicPlayerBar() {
           /* 取不到就退化成只下发后续预取到的部分 */
         }
       }
+      /**
+       * Bug2（真机日志 2026-12-01）：回到前台 / 重取链后 src 签名参数变了，
+       * 队列 effect 因 src 依赖重跑并重新 setMediaItems，把播放头从 151.8s 打回 0。
+       * 若「当前曲目身份 + 段基准没变」且新直链与原生已托管的直链指向同一资源，
+       * 就只更新记忆、不重建队列——原生会继续从当前位置播。
+       * 注意必须在 cur 确定后判断（要比对同一资源），且只挡同一首：换歌时 key 变化不挡。
+       */
+      const queueKey = `${st.index}:${st.queue[st.index].key}`;
+      if (
+        nativeQueueLiveRef.current &&
+        nativeQueuedKeyRef.current === queueKey &&
+        cur &&
+        nativeSrcRef.current &&
+        sameMediaUri(nativeSrcRef.current, cur)
+      ) {
+        diag('info', 'music', '队列跳过重建(同曲目重取链)', { index: st.index });
+        return;
+      }
       if (cur) uris[st.index] = cur;
       if (st.mode !== 'single') {
         let prefetched = 0;
@@ -440,6 +465,7 @@ export function MusicPlayerBar() {
         return;
       }
       shellMediaQueue(items, 0);
+      nativeQueuedKeyRef.current = `${st.index}:${st.queue[st.index].key}`;
       diag('info', 'music', '原生队列已下发', { count: items.length, index: st.index });
     })();
     /**
@@ -452,35 +478,18 @@ export function MusicPlayerBar() {
   }, [state.queue.length, state.index, currentQueueKey, src, nativeMedia]);
 
   /**
-   * 补发歌词：原生只在 MediaItem 建好后才有 extras，而队列 effect 里歌词是
-   * 异步取的 —— 若第一首的歌词比 media-queue 晚到，就再补发一次同样内容
-   * （只多 lyrics 字段）。原生的 setQueue 有「队列没变就跳过重建」的短路，
-   * 但只要发现当前这首缺歌词会放行一次，且会继承播放头，不会把进度打回 0。
+   * 补发歌词（已停用，真机日志 2026-12-01）：
+   *
+   * 这个 effect 早期用「只有 1 首的队列」补歌词，会调用 shellMediaQueue([单曲], 0)，
+   * 把主 effect 刚下发的整段队列（4 首）替换成 1 首，导致：
+   *   · 原生 queueIndex 被打回 0 → web 把 UI 从正在播的第 21 首拽回第 20 首（bug1）；
+   *   · 队列重建 → 播放头归零（bug2 的一部分）。
+   * 现在主队列 effect 在下发前已经 await 取好了当前+下一首歌词（items[i].lyrics），
+   * 不再需要单独补发。保留本 effect 空实现仅为留档，避免有人再加回来。
    */
   useEffect(() => {
     if (!nativeMedia) return;
-    const st = useMusicPlayer.getState();
-    if (st.queue.length === 0 || st.index < 0) return;
-    // 暂停中补发队列同样会 prepare 并自动开播：只在真的要放时才补
-    if (!st.wanting) return;
-    const lrc = nativeLyricsRef.current[0];
-    if (!lrc) return;
-    const cur = nativeSrcRef.current;
-    if (!cur) return;
-    const meta = normalizeNowPlaying(st.track ?? st.queue[st.index].track);
-    shellMediaQueue(
-      [
-        {
-          uri: cur,
-          title: meta.title,
-          artist: meta.artist,
-          album: meta.album,
-          artwork: coverProxyUrl(trackCoverUrl(st.track ?? st.queue[st.index].track)) || undefined,
-          lyrics: lrc,
-        },
-      ],
-      0
-    );
+    void nativeLyricsRef.current; // 保留引用，防止 lint 报未使用
   }, [nativeMedia, state.index, currentQueueKey]);
 
   /**
@@ -728,18 +737,24 @@ export function MusicPlayerBar() {
        * seq 变化只处理一次。
        */
       /**
-       * 换歌判据：trackSeq 变化（原生自己切歌）**或** queueIndex 变化。
-       *
-       * 只看 trackSeq 不够——某些壳（以及 App 从后台恢复）只回传下标不回传计数，
-       * 那时 UI 会一直停在上一首。两个信号任一变化都当作「可能换歌」，
-       * 后面再用 sameTrack 挡掉「同一首重播」的误判。
+       * 换歌判据（真机日志 2026-12-01 修正）：
+       * **trackSeq 是唯一可信信号**。原生 noteAutoAdvance 只在真换歌时 ++；
+       * 队列重建（补发歌词 / 回前台）不会动它，但会把 queueIndex 打回 0。
+       * 旧逻辑把 queueIndex 也当换歌信号，于是「自动切到 21 → 歌词补发把
+       * queueIndex 打回 0」被误判成切回 20，UI 显示成上一首（用户反馈的 bug）。
+       * 现统一交给 resolveTrackChange：trackSeq 优先，queueIndex 仅在
+       * trackSeq 完全缺失时作为「同段内向前推进」的后备。
        */
-      const seqChanged = typeof st.trackSeq === 'number' && st.trackSeq !== nativeSeqRef.current;
-      const idxChanged = typeof st.queueIndex === 'number' && st.queueIndex !== nativeIdxRef.current;
-      if (seqChanged || idxChanged) {
-        const first = nativeSeqRef.current === 0 && nativeIdxRef.current < 0;
-        if (typeof st.trackSeq === 'number') nativeSeqRef.current = st.trackSeq;
-        if (typeof st.queueIndex === 'number') nativeIdxRef.current = st.queueIndex;
+      const change = resolveTrackChange(
+        { trackSeq: st.trackSeq, queueIndex: st.queueIndex, queueCount: st.queueCount },
+        { seq: nativeSeqRef.current >= 0 ? nativeSeqRef.current : null, index: nativeIdxRef.current }
+      );
+      if (change) {
+        // 必须在覆盖基准之前判断「是不是首次」：覆盖后 ref 恒有值会永远当非首次
+        const hadBaseline = nativeIdxRef.current >= 0 || nativeSeqRef.current >= 0;
+        const first = !hadBaseline;
+        nativeSeqRef.current = change.next.seq ?? -1;
+        nativeIdxRef.current = change.next.index;
         /**
          * 原生回传的 queueIndex 是「本次下发给它的那一段」里的下标，不是整个歌单的下标。
          * 下发时只挑了「从当前首开始连续可播」的一段，所以这里要先还原成全局下标，
@@ -747,13 +762,10 @@ export function MusicPlayerBar() {
          */
         const st2 = useMusicPlayer.getState();
         const segBase = nativeSegBaseRef.current;
-        const globalIndex = segBase + (typeof st.queueIndex === 'number' ? st.queueIndex : 0);
+        const globalIndex = segBase + (change.globalIndexHint ?? 0);
         /**
-         * 只在「真的换到另一首」时才对齐 UI。
-         *
-         * 原生在单曲循环/单曲结束时也会发 trackSeq（我们据此知道"它不是被打回了"），
-         * 若同一首又走一遍这个分支，就会把 UI 的曲目重置成 currentTime:0，
-         * 于是歌词和进度条被按住不动——用户看到的「进度条焊死」有这一份。
+         * sameTrack：还原后的全局下标就是当前 UI 曲目 → 不是换歌，绝不动播放头。
+         * 只有 trackSeq 明确变化且真的换到另一首时才对齐 UI。
          */
         const sameTrack = globalIndex === st2.index;
         if (!first && !sameTrack && globalIndex >= 0 && globalIndex < st2.queue.length) {
