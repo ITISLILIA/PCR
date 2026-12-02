@@ -23,12 +23,6 @@ import { MusicErrorBoundary } from '@/components/music-error-boundary';
 import { MusicTrackRow, rowCover } from '@/components/music-track-row';
 import { RecommendPlaylists } from '@/components/music-recommend-playlists';
 import { PartyPanel } from '@/components/party-panel';
-import dynamic from 'next/dynamic';
-// TV 大屏舞台按需加载：只在电视视口下渲染，普通浏览器不下载这块 chunk
-const TvMusicStage = dynamic(() => import('@/components/tv-music-stage').then((mod) => mod.TvMusicStage), {
-  ssr: false,
-  loading: () => <div className="h-40 rounded-2xl bg-chip animate-pulse" />,
-});
 import { useMusicPlayer } from '@/lib/music/player-store';
 import { useAppStore } from '@/lib/store';
 import { aggregateTracks, AGGREGATE_SOURCE_NAME, type AggregateItem, type AggregateMeta } from '@/lib/music/aggregate';
@@ -663,12 +657,8 @@ function MusicPageContent() {
     <>
       <Header />
       <main className={cn('max-w-6xl mx-auto px-4', isTv ? 'pb-40 pt-4' : 'pb-40 pt-3')}>
-        {/* TV 大屏：封面 + 常显歌词的舞台（普通浏览器不渲染） */}
-        {isTv && (
-          <div className="mb-5">
-            <TvMusicStage />
-          </div>
-        )}
+        {/* 播放交互统一由底部播放条 + 全屏沉浸页承担；
+            已从所有端移除搜索框上方的常显舞台（用户反馈观感差、占位）。 */}
         {/* 需求（2026-11-01）：只保留沉浸模式。standard/lyric 舞台不再渲染，
             收听交互全部由底部播放条 + 全屏沉浸页（MusicFullscreen）承担。 */}
 
