@@ -208,6 +208,10 @@ export function MusicFullscreen() {
   /** 齿轮面板音源/音质：直接订阅全局设置 store，切换即持久化并影响下一次取链 */
   const musicSourceKey = useAppStore((s) => s.musicSourceKey);
   const musicBitrate = useAppStore((s) => s.musicBitrate);
+  /** 悬浮歌词设置（与底部播放条快捷开关、悬浮窗共用同一份持久化状态） */
+  const floatingLyric = useAppStore((s) => s.floatingLyric);
+  const floatingLyricSize = useAppStore((s) => s.floatingLyricSize);
+  const floatingLyricOpacity = useAppStore((s) => s.floatingLyricOpacity);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setFullscreen = useMusicPlayer((s) => s.setFullscreen);
   const setVolume = useMusicPlayer((s) => s.setVolume);
@@ -882,6 +886,35 @@ export function MusicFullscreen() {
                     aria-label={'音质 ' + br + ' kbps'} title={'音质 ' + br + ' kbps'}
                     onClick={() => updateSettings({ musicBitrate: br })}>{br}k</button>
                 ))}
+              </div>
+              {/* 悬浮歌词：开关 + 字号 + 透明度，与播放条快捷按钮/小窗共用同一份设置 */}
+              <div className="ms-im-vizcontrols__line" role="group" aria-label="悬浮歌词设置">
+                <span className="ms-im-vizcontrols__label">悬浮词</span>
+                <button type="button" className="ms-btn" data-tv-focusable
+                  data-active={floatingLyric ? 'true' : undefined}
+                  aria-label={floatingLyric ? '关闭悬浮歌词' : '开启悬浮歌词'}
+                  title={floatingLyric ? '关闭悬浮歌词' : '开启悬浮歌词'}
+                  onClick={() => updateSettings({ floatingLyric: !floatingLyric })}>
+                  {floatingLyric ? '开' : '关'}
+                </button>
+                <label className="ms-im-vizcontrols__gain" title="悬浮歌词字号">
+                  <span className="opacity-60">字号</span>
+                  <input type="range" min={0.8} max={1.4} step={0.05}
+                    value={floatingLyricSize}
+                    aria-label="悬浮歌词字号" data-tv-focusable
+                    onChange={(e) => updateSettings({ floatingLyricSize: Number(e.target.value) })}
+                    className="ms-range w-20" />
+                  <span className="tabular-nums opacity-60">{floatingLyricSize.toFixed(2)}x</span>
+                </label>
+                <label className="ms-im-vizcontrols__gain" title="悬浮歌词不透明度：数值越小越透明">
+                  <span className="opacity-60">不透明</span>
+                  <input type="range" min={0.2} max={0.95} step={0.05}
+                    value={floatingLyricOpacity}
+                    aria-label="悬浮歌词背景透明度" data-tv-focusable
+                    onChange={(e) => updateSettings({ floatingLyricOpacity: Number(e.target.value) })}
+                    className="ms-range w-20" />
+                  <span className="tabular-nums opacity-60">{Math.round(floatingLyricOpacity * 100)}%</span>
+                </label>
               </div>
             </div>
           </div>

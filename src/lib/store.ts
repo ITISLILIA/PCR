@@ -57,6 +57,12 @@ export interface AppSettings {
   /** 用户是否在设置中主动选择过封面图加载方式；为 false 时部署者的 DEFAULT_IMAGE_MODE 默认值可生效 */
   imageProxyModeTouched: boolean;
   customImageProxy: string;
+  /** 桌面悬浮歌词：总开关、字号倍率（0.8–1.4）、背景不透明度（0.2–0.95） */
+  floatingLyric: boolean;
+  floatingLyricSize: number;
+  floatingLyricOpacity: number;
+  /** 悬浮窗左上角位置（viewport 坐标，拖动后持久化；null 表示未拖动过、用默认右下角） */
+  floatingLyricPosition: { x: number; y: number } | null;
 }
 
 /** 一次订阅同步导入的数量（点播 / 直播），用于列表内展示同步结果 */
@@ -371,6 +377,11 @@ export const useAppStore = create<AppState>()(
       imageProxyMode: 'direct',
       imageProxyModeTouched: false,
       customImageProxy: '',
+      // 桌面悬浮歌词默认关闭：用户从播放条一键开启；字号/透明度取折中值
+      floatingLyric: false,
+      floatingLyricSize: 1,
+      floatingLyricOpacity: 0.72,
+      floatingLyricPosition: null,
 
       addCustomApi: (api) => {
         const list = get().customAPIs;
@@ -1012,6 +1023,10 @@ export const useAppStore = create<AppState>()(
         imageProxyMode: s.imageProxyMode,
         imageProxyModeTouched: s.imageProxyModeTouched,
         customImageProxy: s.customImageProxy,
+        floatingLyric: s.floatingLyric,
+        floatingLyricSize: s.floatingLyricSize,
+        floatingLyricOpacity: s.floatingLyricOpacity,
+        floatingLyricPosition: s.floatingLyricPosition,
       }),
       // 同步 storage 会在模块加载时立即 rehydrate（早于 React hydration），
       // 一旦首屏渲染依赖持久化状态就会与 SSR 输出不一致。

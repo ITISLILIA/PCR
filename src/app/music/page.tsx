@@ -17,6 +17,7 @@ import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 import { MusicPlayerBar } from '@/components/music-player-bar';
 import { MusicFullscreen } from '@/components/music-fullscreen';
+import { FloatingLyric } from '@/components/floating-lyric';
 import { MusicErrorBoundary } from '@/components/music-error-boundary';
 
 import { MusicTrackRow, rowCover } from '@/components/music-track-row';
@@ -1064,6 +1065,9 @@ function MusicPageContent() {
       </MusicErrorBoundary>
       <MusicErrorBoundary label="全屏播放">
         <MusicFullscreen />
+      </MusicErrorBoundary>
+      <MusicErrorBoundary label="悬浮歌词">
+        <FloatingLyric />
       </MusicErrorBoundary>
     </>
   );

@@ -250,6 +250,8 @@ export function MusicPlayerBar() {
   const { track, src, playing, wanting, buffering, currentTime, duration, volume, muted, rate, mode, refresh, error } = state;
   /** 音质档位（设置页与播放条共用同一个持久化值） */
   const musicBitrate = useAppStore((s) => s.musicBitrate);
+  /** 桌面悬浮歌词快捷开关（与全屏齿轮面板、悬浮窗共用同一持久化字段） */
+  const floatingLyric = useAppStore((s) => s.floatingLyric);
   coverRef.current = coverProxyUrl(state.cover ?? trackCoverUrl(track)) || undefined;
 
   // 设备形态：粗指针（手机/平板）与 TV 大屏
@@ -1409,6 +1411,14 @@ export function MusicPlayerBar() {
             <IconBtn label="歌词" onClick={() => setLyricOpen((v) => !v)} tv={isTv} active={lyricOpen}>
               <LyricIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} />
             </IconBtn>
+            <IconBtn
+              label={floatingLyric ? '关闭悬浮歌词' : '开启桌面悬浮歌词（可拖动、半透明）'}
+              onClick={() => useAppStore.getState().updateSettings({ floatingLyric: !floatingLyric })}
+              tv={isTv}
+              active={floatingLyric}
+            >
+              <FloatingLyricIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} />
+            </IconBtn>
             <IconBtn label="播放队列" onClick={() => setQueueOpen((v) => !v)} tv={isTv} active={queueOpen}>
               <QueueIcon className={isTv ? 'w-7 h-7' : 'w-5 h-5'} />
             </IconBtn>
@@ -1436,6 +1446,25 @@ export function MusicPlayerBar() {
         {queueOpen && <MusicQueuePanel onClose={() => setQueueOpen(false)} />}
       </div>
     </>
+  );
+}
+
+/** 悬浮歌词快捷开关图标（小窗 + 三行歌词），避免改动共享的 music-icons.tsx */
+function FloatingLyricIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <path d="M6.5 9h7M6.5 12.5h11M6.5 16h8" />
+    </svg>
   );
 }
 

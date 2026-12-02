@@ -1,0 +1,160 @@
+/* 桌面悬浮歌词：独立 fixed 小窗。
+ * 本文件自带设计令牌，不依赖 music-stage.css 的 .music-stage 作用域
+ * （悬浮窗是 1280 宽页面右下角的独立层，字体/颜色都必须自成体系）。
+ */
+.fl-lyric {
+  --fl-obsidian: 11 13 16;
+  --fl-graphite: 32 36 43;
+  --fl-soft-white: 232 236 241;
+  --fl-champagne: 200 169 106;
+  --fl-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  /* MusicLyricView 的歌词高亮 CSS 读的是 --ms-* 令牌；悬浮窗不在 .music-stage 里，
+     必须在这里补齐同名变量，否则字级高亮会渲染成透明。 */
+  --ms-soft-white: 232 236 241;
+  --ms-champagne: 200 169 106;
+  --ms-amb-1: 38 32 58;
+  --ms-amb-2: 20 26 46;
+  --ms-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ms-dur-micro: 160ms;
+  --ms-dur-panel: 280ms;
+
+  position: fixed;
+  z-index: 45; /* 低于沉浸页 .ms-immersive(50)，高于普通页面内容 */
+  width: 320px;
+  height: 260px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 16px;
+  color: rgb(var(--fl-soft-white));
+  background: linear-gradient(160deg, rgb(24 27 34 / 0.96), rgb(11 13 16 / 0.94));
+  box-shadow: 0 10px 40px -12px rgb(0 0 0 / 0.7), 0 0 0 1px rgb(var(--fl-soft-white) / 0.12);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  /* Opacity 由行内 style 控制（用户可调 0.2–0.95） */
+  transition: box-shadow 180ms var(--fl-ease);
+}
+
+.fl-lyric[data-dragging='true'] {
+  box-shadow: 0 16px 50px -10px rgb(0 0 0 / 0.85), 0 0 0 1px rgb(var(--fl-champagne) / 0.55);
+  cursor: grabbing;
+}
+
+.fl-lyric__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 12px 8px;
+  background: linear-gradient(180deg, rgb(var(--fl-graphite) / 0.6), transparent);
+  cursor: grab;
+  touch-action: none; /* 手机上拖标题栏不被页面滚动抢走 */
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.fl-lyric__meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.fl-lyric__name,
+.fl-lyric__artist {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fl-lyric__name {
+  font-size: calc(0.95rem * var(--fl-scale, 1));
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.fl-lyric__artist {
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: rgb(var(--fl-soft-white) / 0.62);
+}
+
+.fl-lyric__close {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgb(var(--fl-soft-white) / 0.6);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 140ms var(--fl-ease), background 140ms var(--fl-ease);
+}
+.fl-lyric__close:hover,
+.fl-lyric__close:focus-visible {
+  color: rgb(var(--fl-soft-white));
+  background: rgb(var(--fl-soft-white) / 0.12);
+  outline: none;
+}
+
+.fl-lyric__body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 0 8px 8px;
+}
+
+/* 复用 MusicLyricView：把它的歌词区限高在当前小窗内，并缩掉沉浸页的巨幕内边距。
+   逐字高亮依赖的 .ms-word / .ms-lyric-line 等类仍由 music-stage.css 提供，这里只补布局。 */
+.fl-lyric__view {
+  height: 100%;
+}
+
+.fl-lyric__view .ms-lyric {
+  height: 100%;
+  padding-block: 0.4rem;
+  text-align: center;
+}
+
+.fl-lyric__view .ms-lyric-line {
+  padding-block: 0.18rem;
+  font-size: calc(0.85rem * var(--fl-scale, 1));
+}
+
+.fl-lyric__view .ms-lyric-line[data-active='true']::before {
+  filter: blur(14px);
+  opacity: 0.32;
+}
+
+.fl-lyric__view .ms-lyric-line[data-active='true'][data-segment='chorus']::before {
+  opacity: 0.5;
+}
+
+.fl-lyric__paused {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  font-size: 11px;
+  color: rgb(var(--fl-soft-white) / 0.5);
+  pointer-events: none;
+}
+
+/* 手机：小窗缩小到 232×190，贴右下角但高于播放条 */
+@media (max-width: 639px) {
+  .fl-lyric {
+    width: 232px;
+    height: 190px;
+    border-radius: 12px;
+  }
+  .fl-lyric__head { padding: 9px 10px 6px; }
+  .fl-lyric__name { font-size: calc(0.82rem * var(--fl-scale, 1)); }
+  .fl-lyric__artist { font-size: 0.65rem; }
+  .fl-lyric__view .ms-lyric-line { font-size: calc(0.76rem * var(--fl-scale, 1)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fl-lyric,
+  .fl-lyric__close { transition: none; }
+}

@@ -144,7 +144,9 @@
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
-  scroll-behavior: smooth;
+  /* 刻意不设 scroll-behavior:smooth：歌词跟随由 music-lyric.tsx 在 rAF 里直接写
+     scrollTop，每 250ms 换句。CSS 平滑滚动会让相邻两次 scrollTo 互相打断，
+     当前句永远追不上目标（用户反馈「歌词不会滚动」的次要原因）。 */
   -webkit-overflow-scrolling: touch;
 }
 
@@ -598,7 +600,9 @@
   height: 100%;
   max-height: 100%;
   box-sizing: border-box;
-  scroll-behavior: smooth;
+  /* 平滑滚动由 music-lyric.tsx 的 rAF 直接写 scrollTop 接管；这里若再开
+     scroll-behavior:smooth，每 250ms 换句时的连续 scrollTo 会互相打断，
+     当前句永远追不上目标。 */
   /* 上下留出半屏呼吸位：第一句能真正滚到正中，而不是贴着顶边 */
   padding-block: 42vh 46vh;
 }
@@ -960,10 +964,17 @@
   }
 }
 
-/* 长歌词窗口化的占位行：无内容，只撑高度 */
+/* 长歌词窗口化的占位行：无内容，只撑高度。
+ * height 由 estimateGhostHeight() 写成 em（每行 ~1.6em），em 相对本元素的 font-size。
+ * 沉浸模式真实歌词行字号是 clamp(1.05rem,2.6vw,1.9rem)，远大于容器基础字号，
+ * 因此把 ghost 的 font-size 抬到同一个 clamp —— 占位高度随视口一起缩放，
+ * 滚动条长度与真实行高同量级，不会在长歌词末尾出现「滚到底还没到当前句」。 */
 .ms-lyric-ghost {
   width: 100%;
   pointer-events: none;
+}
+.ms-lyric--cinema .ms-lyric-ghost {
+  font-size: clamp(1.05rem, 2.6vw, 1.9rem);
 }
 
 /* ============ 歌词模式舞台（三模式之二：页面内大歌词，非全屏） ============ */

@@ -47,6 +47,48 @@ const SIZE_CLASS: Record<LyricSize, string> = {
 /** 手动滚动后的跟随静默期（ms） */
 const FOLLOW_PAUSE_MS = 4000;
 
+/**
+ * 居中滚动的纯几何：把「目标行中心」对齐到「滚动容器可视区中心」所需的 scrollTop。
+ *
+ * 注意：不要在这里扣 padding。offsetTop 是相对 offsetParent 的 border 内边量的，
+ * 已经包含 padding-top；clientHeight 也包含 padding。二者相减自洽。
+ * 旧版本曾重复减去 padT（42vh），导致当前句落在屏幕下方；5a4fe2b 去掉了那次扣减，
+ * 但长歌词仍会因为 ghost 高度错误导致 offsetTop 偏小，所以这里抽成纯函数便于单测。
+ */
+export function computeLyricScrollTop(
+  lineOffsetTop: number,
+  lineHeight: number,
+  viewportHeight: number,
+): number {
+  return Math.max(0, lineOffsetTop - viewportHeight / 2 + lineHeight / 2);
+}
+
+/** 窗口化占位高度的语义类型：em 字符串才表示「每行 N 个 em」，裸数字会被 React 写成 px。 */
+export type GhostHeight = string;
+
+/**
+ * 估算未渲染行的总高度（以 em 为单位，而不是无单位数字）。
+ *
+ * 历史 bug：返回 1.6 这类数字，React 写 style.height 时自动补 px —— 每行只有 1.6px，
+ * 200 行占位仅 320px 而真实高度 ~8000px，active 行 offsetTop 被压小一个数量级，
+ * scrollTo 目标始终太小，当前句永远停在 42vh padding 起始处（用户说的「跑到屏幕下面」）。
+ * 这里返回 em 字符串，让高度随字号（normal/large/tv 与 cinema 的 clamp 字号）自动缩放。
+ */
+export function estimateGhostHeight(
+  lines: readonly SyncedLine[],
+  from: number,
+  to: number,
+): GhostHeight {
+  let h = 0;
+  for (let i = from; i < to; i++) {
+    const line = lines[i];
+    h += (line.text ? Math.max(1, Math.ceil(line.text.length / 24)) : 1) * 1.6;
+    if (line.translation) h += 1.4;
+  }
+  return h + 'em';
+}
+
+
 /** SSR 安全的 useLayoutEffect：入场动画必须在首帧前重启，否则会闪一下终态 */
 const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
@@ -315,23 +357,46 @@ export function MusicLyricView({
   }, [mode, onMode]);
 
   // 当前句定位：手动滚动静默期内不抢滚动
-  useEffect(() => {
+  //
+  // 关键点：用 rAF 在「下一帧布局稳定后」再读几何并写 scrollTop。
+  // 1) 换句当帧 active 行刚挂载，字号/font-size 的跳档（cinema 模式 active 行更大）
+  //    要到下一帧才反映到 clientHeight；当帧读到的还是基础字号高度，目标偏小。
+  // 2) CSS 的 scroll-behavior:smooth 会在多次 scrollTo 之间互相打断（4Hz 换句时
+  //    上一次动画还没结束就被新目标覆盖），反而永远到不了中心。这里直接写 scrollTop，
+  //    由 CSS 的 scroll-behavior 或 JS 自行接管；CSS 已移除 smooth，保持即时吸附。
+  const centerActive = useCallback(() => {
     if (followPaused) return;
     const el = activeRef.current;
     const box = listRef.current;
     if (!el || !box) return;
-    /*
-     * 居中公式：不要减 padding-top。
-     *
-     * 实测（padding-top:100px 的滚动容器，首个子元素 offsetTop === 100）：
-     * offsetTop 是相对 offsetParent 的「border 内边」量的，**已经包含** padding-top。
-     * 旧实现又减了一次 padT，而沉浸歌词的 padding-block 是 42vh —— 等于滚动目标少了
-     * 42vh，当前句就落在屏幕下方（用户反复反馈的「歌词跑到下面」就是这么来的）。
-     * clientHeight 同样包含 padding，所以两者相减自洽，不加不减才对。
-     */
-    const target = el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2;
-    box.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
-  }, [active, followPaused]);
+    const target = computeLyricScrollTop(el.offsetTop, el.clientHeight, box.clientHeight);
+    // 只在偏差明显时写，避免 scroll 事件/ResizeObserver 造成无限回环。
+    if (Math.abs(box.scrollTop - target) < 1) return;
+    box.scrollTop = target;
+  }, [followPaused]);
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(centerActive);
+    return () => cancelAnimationFrame(raf);
+  }, [active, followPaused, centerActive]);
+
+  // 容器尺寸变化（旋转屏幕、沉浸面板展开、字体加载完成）后重新对齐。
+  // 只在 followPaused=false 时响应，用户手动滚动的 4 秒静默期不被打扰。
+  useEffect(() => {
+    const box = listRef.current;
+    if (!box || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => centerActive());
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [centerActive]);
+
+  // 字体异步加载会改变行高，加载完成后再对齐一次（Web 端 document.fonts.ready）。
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.fonts?.ready) return;
+    let cancelled = false;
+    document.fonts.ready.then(() => { if (!cancelled) centerActive(); });
+    return () => { cancelled = true; };
+  }, [centerActive]);
 
   /**
    * 「换句就重放入场动画」：手动重启 CSS 动画。
@@ -396,7 +461,7 @@ export function MusicLyricView({
         style={{ fontSize: scale === 1 ? undefined : `${scale}rem` }}
       >
         {windowed && winFrom > 0 && (
-          <div aria-hidden className="ms-lyric-ghost" style={{ height: ghostHeight(synced.lines, 0, winFrom) }} />
+          <div aria-hidden className="ms-lyric-ghost" style={{ height: estimateGhostHeight(synced.lines, 0, winFrom) }} />
         )}
         {winLines.map((line, i) => {
           const idx = winFrom + i;
@@ -428,23 +493,12 @@ export function MusicLyricView({
           );
         })}
         {windowed && winTo < synced.lines.length && (
-          <div aria-hidden className="ms-lyric-ghost" style={{ height: ghostHeight(synced.lines, winTo, synced.lines.length) }} />
+          <div aria-hidden className="ms-lyric-ghost" style={{ height: estimateGhostHeight(synced.lines, winTo, synced.lines.length) }} />
         )}
       </div>
       {source && <p className="shrink-0 pt-1 text-center text-[11px] opacity-50">歌词来源：{source}</p>}
     </div>
   );
-}
-
-/** 估算未渲染行的总高度（行高 ~1.6em + 译文占位），让滚动条长度保持真实感 */
-function ghostHeight(lines: readonly SyncedLine[], from: number, to: number): number {
-  let h = 0;
-  for (let i = from; i < to; i++) {
-    const line = lines[i];
-    h += (line.text ? Math.max(1, Math.ceil(line.text.length / 24)) : 1) * 1.6;
-    if (line.translation) h += 1.4;
-  }
-  return h;
 }
 
 /**
