@@ -63,7 +63,7 @@ export function overlapLength(a: TvRect, b: TvRect, axis: 'x' | 'y'): number {
  *
  * 打分规则（数值越小越优先）：
  * 1) 候选必须整体位于当前元素沿该方向的半平面内（欧氏距离为负的剔除）；
- * 2) 主轴距离作为主权重；垂直于方向轴的偏离按 4 倍惩罚，保证同列/同行的元素优先；
+ * 2) 主轴距离作为主权重；垂直于方向轴的偏离按 8 倍惩罚，保证同列/同行的元素优先；
  * 3) 与当前元素在该方向轴上「有横截面重叠」的候选额外打折，符合遥控器用户的直觉。
  */
 export function navigationScore(from: TvRect, to: TvRect, direction: TvDirection): number {
@@ -102,19 +102,23 @@ export function navigationScore(from: TvRect, to: TvRect, direction: TvDirection
       break;
   }
   /**
-   * 评分：主轴距离权重 1，横向偏离权重 8。
+   * 评分：主轴距离权重 1，横向偏离权重 8（四个方向一致）。
    *
    * 历史：权重曾是 4 倍，电视上表现为「光标选到别的行里去」——
    * 搜索框、横幅这类**很宽的长条**，中心点离得远，但和任意一行都有横向重叠，
    * 于是「隔一行」的候选反而比「紧挨着的下一行」得分低。加大横向权重后，
    * 同列/同行的元素稳赢，这也是遥控器用户的实际预期。
    *
+   * 2.0.42 曾把左右方向的横向权重单独降到 2.5，想照顾「同一排右侧按钮有 20~80px
+   * 垂直偏移」的场景，但方向键的空间直觉是旋转对称的：同一个几何关系旋转 90°
+   * 后打分应当一致。2.5 让横向导航对偏离过于宽容——右边一个偏 70px 的按钮
+   * 得分 268，却能盖过垂直方向同布局的 576，用户看到的就是「按右跳到别的行」。
+   * 现在四个方向统一用 8；同排元素靠 overlap 打折 + aligned 硬条件保证，
+   * 不再靠不对称权重作弊。
+   *
    * 重叠（同一行/列）再打八折，但不能打折到让偏移大的候选反超。
    */
-  // 左右导航额外放宽横向偏移权重：电视卡片标题高低不一、列表换行时，
-  // 同一排右侧的按钮常常有 20~80px 垂直偏移，用 8 倍权重会被正下方的候选压死，
-  // 用户看到的就是「右边明明有按钮，按右却选不中」。上下导航保持 8 倍。
-  const lateral = direction === 'left' || direction === 'right' ? 2.5 : 8;
+  const lateral = 8;
   const score = primary + secondary * lateral;
   return overlaps ? score * 0.8 : score;
 }
@@ -203,7 +207,18 @@ export function pickNextByGeometry(
       if (isCoveredBy(candidates[i], from)) continue;
       if (sameLineOnly && !aligned(from, candidates[i])) continue;
       const score = navigationScore(from, candidates[i], direction);
-      if (score < bestScore && score <= maxDistance) {
+      if (!Number.isFinite(score)) continue;
+      /**
+       * maxDistance 约束的是「沿按键方向的主轴距离」，不是带横向偏离惩罚的打分。
+       * 2.0.42 曾写成 score <= maxDistance：一个主距只有 120px 的候选，
+       * 会因偏离 120px 被算成 420 分而超过 200 的上限被排除；反倒是主距 600px、
+       * 偏离 60px 的候选得 750 分同样超限——结果是两遍都返回 -1，按键被吞；
+       * 或者更糟：只留下远端那个对齐稍好的候选，光标「飞」到屏幕另一头。
+       * 用 primaryDistance 判定上限、用 score 在同限内择优，让「远近」和「正对」各司其职。
+       */
+      const primary = primaryDistance(from, candidates[i], direction);
+      if (primary > maxDistance) continue;
+      if (score < bestScore) {
         bestScore = score;
         best = i;
       }

@@ -10,6 +10,7 @@ import {
   mapPlaybackKey,
   navigationScore,
   pickNextByGeometry,
+  primaryDistance,
   planSeek,
   selfTest,
   shouldHandleInsideBlock,
@@ -268,5 +269,84 @@ describe('横向导航权重（右侧按钮与当前行有垂直偏移）', () =
     const below = { left: 0, top: 220, right: 200, bottom: 320 };
     const idx = pickNextByGeometry(from, [from, rightBtn, below], 'right');
     expect(idx).toBe(1);
+  });
+});
+
+// ———————————————————— 乱飘回归：两遍挑选 / 容差 / 兜底 ————————————————————
+
+describe('TV 焦点乱飘回归', () => {
+  it('左右导航的横向偏离惩罚不能比上下松（几何对称）', () => {
+    // 同样的「偏 70px、主距 160」几何关系，旋转 90° 后打分关系必须一致。
+    // 当前实现左右 lateral=2.5、上下 lateral=8：右移会被偏离候选吸走，
+    // 下移则不会——这正是「按右乱飘到别行，按下正常」的不对称根源。
+    const from = rect(0, 0, 100, 100);
+    const side = rect(160, 70, 100, 100); // 右边，纵向偏离 70
+    const below = rect(0, 240, 100, 100); // 正下方，主距 240（不在右侧半平面）
+    // 打分上：偏离 70 的主距-160 候选应该与旋转后对称候选同分（overlap 打折前）
+    const rightScore = navigationScore(from, side, 'right');
+    const downScore = navigationScore(from, rect(70, 160, 100, 100), 'down');
+    expect(rightScore).toBe(downScore);
+    // 且两个方向都不应被「主距更大但完全对齐」的反向候选干扰（这里是 Infinity）
+    expect(navigationScore(from, below, 'right')).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('同排有紧邻候选时，主距更小的错位候选不能抢走焦点（align 优先于全局）', () => {
+    // 起点右侧同排有一个按钮；再往右更近处有一个「属于别的功能区」的错位按钮：
+    // aligned pass 必须锁定同排候选，不能退化到全局遍历。
+    const from = rect(0, 0, 100, 40); // UI 行高只有 40px（搜索框/筛选条常见）
+    const inRow = rect(140, 0, 100, 40); // 同排，主距 140
+    const stray = rect(120, 80, 100, 40); // 错位 80px，主距 120（更小）
+    // 容差按 size/2=20 时应判为不同排；stray 只能进全局兜底，不能压过 inRow。
+    expect(pickNextByGeometry(from, [from, inRow, stray], 'right', { fromIndex: 0 })).toBe(1);
+  });
+
+  it('全局兜底 maxDistance 必须按主距判定，不能拿带偏移惩罚的分数（票1）', () => {
+    const from = rect(0, 0, 100, 40);
+    const nearStray = rect(120, 120, 100, 40); // 主距 120，偏离 120 → score=420
+    const farStray = rect(600, 60, 100, 40); // 主距 600，偏离 60 → score=750
+    // 没有同排候选时全局兜底：两者都超容差，nearStray 主距 120 在 maxDistance=200 内。
+    // 当前实现用 score 比较：420 > 200 → nearStray 被排除，选 -1；
+    // 正确实现应该用 primaryDistance 比较：120 ≤ 200 → 选中 nearStray（索引1）。
+    expect(
+      pickNextByGeometry(from, [from, nearStray, farStray], 'right', {
+        fromIndex: 0,
+        maxDistance: 200,
+      })
+    ).toBe(1);
+  });
+
+  it('全局兜底 maxDistance 在主距相同时按分数择优', () => {
+    const from = rect(0, 0, 100, 40);
+    // 两个候选都不在 aligned 容差内（中心偏离 100/180，容差 24），主距都是 140。
+    const near = rect(140, 100, 100, 40); // 偏离 100
+    const far = rect(140, 180, 100, 40); // 偏离 180
+    // maxDistance=200 按主距允许两者；选偏离更小的 near。
+    expect(
+      pickNextByGeometry(from, [from, near, far], 'right', { fromIndex: 0, maxDistance: 200 })
+    ).toBe(1);
+  });
+
+  it('同列存在紧邻候选时，主距更小的错位候选不能抢走焦点（上下方向）', () => {
+    const from = rect(0, 0, 200, 40); // 宽 200，高 40
+    const inCol = rect(20, 200, 200, 40); // 正下方，主距 200，横向偏 20
+    const stray = rect(700, 150, 200, 40); // 横向远离，主距 150（更小）
+    expect(pickNextByGeometry(from, [from, inCol, stray], 'down', { fromIndex: 0 })).toBe(1);
+  });
+
+  it('反向候选永远不应被线性兜底选中', () => {
+    const from = rect(0, 0, 100, 40);
+    const wrongWay = rect(-200, 0, 100, 40); // 在左侧，不是 right 方向
+    expect(primaryDistance(from, wrongWay, 'right')).toBe(Number.POSITIVE_INFINITY);
+    expect(pickNextByGeometry(from, [from, wrongWay], 'right', { fromIndex: 0 })).toBe(-1);
+  });
+
+  it('大卡片有 60px 垂直偏移时，aligned pass 仍能选中同排邻居（向后兼容）', () => {
+    // 2.0.42 把 lateral 降到 2.5 的初衷是照顾「卡片标题高低不一」的场景。
+    // 修回 8 后靠 aligned 硬条件兜底：卡片高 200px，容差 = 100px，
+    // 60px 偏移仍在同排内，aligned pass 直接锁定它，不受打分影响。
+    const from = rect(0, 0, 200, 200);
+    const sameRow = rect(240, 60, 200, 200); // 中心偏 60 < 100
+    const below = rect(0, 320, 200, 200); // 正下方（right 方向被排除）
+    expect(pickNextByGeometry(from, [from, sameRow, below], 'right', { fromIndex: 0 })).toBe(1);
   });
 });
