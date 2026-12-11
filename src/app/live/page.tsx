@@ -28,12 +28,14 @@ import { aggregateLiveChannels } from '@/lib/live-aggregate';
 import { cleanChannelName } from '@/lib/live/categories';
 import type { LiveChannel } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { isTvEnv } from '@/lib/tv-focus';
 import { SmartImage } from '@/components/smart-image';
 
 /**
  * 直播页：左侧播放器 + 频道信息 + 节目单；右侧频道侧栏。
  * 状态由 URL 驱动（?url=&name=&group=&tvgId=&epg=），支持频道深链与刷新保持。
- * 换台路径：侧栏点击、全局 ↑↓ 键盘、播放器控制条上一台/下一台（全屏可用）。
+ * 换台路径：侧栏点击、非 TV 端全局 ↑↓/Backspace、TV 端媒体键 ChannelUp/ChannelDown（或 PageUp/PageDown）、
+ * 信息条与播放器控制条上一台/下一台按钮（全屏可用；TV 上 ↑↓ 专用于焦点空间导航）。
  * 移动端侧栏为底部抽屉（右下角 FAB 呼出，选中频道后自动收起）。
  */
 export default function LivePage() {
@@ -284,12 +286,23 @@ function LiveContent() {
     selectChannel(prev);
   }, [selectChannel]);
 
-  // 全局键盘：↑↓ 直接切台，Backspace 切回上一个频道。
-  // 输入框/列表光标导航场景让位（列表聚焦时由列表内 ↑↓ 管理光标）
+  /**
+   * 键盘换台。
+   * - TV：↑↓ 是遥控器焦点导航键，由 tv-focus 的空间导航接管，这里绝不拦截；
+   *   换台走媒体键 ChannelUp/ChannelDown（或 PageUp/PageDown），Backspace 交给 tv-focus 返回键路由；
+   *   信息条上的「上一个频道」按钮（data-tv-focusable）同样可用 OK 键切回。
+   * - 非 TV（桌面/手机浏览器）：保留原行为 ↑↓ 切台、Backspace 切回上一频道。
+   * 输入框/频道列表内始终让位（列表聚焦时由列表内 ↑↓ 管理光标）。
+   */
   useEffect(() => {
+    const tv = isTvEnv();
+    const channelKeys: Record<string, 1 | -1> = tv
+      ? { ChannelUp: 1, ChannelDown: -1, PageUp: -1, PageDown: 1 }
+      : { ArrowDown: 1, ArrowUp: -1 };
     const onKeyDown = (e: KeyboardEvent) => {
-      const isChannelKey = e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Backspace';
-      if (!isChannelKey) return;
+      const isBack = !tv && e.key === 'Backspace';
+      const delta = channelKeys[e.key];
+      if (!isBack && delta === undefined) return;
       if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
       const target = e.target as HTMLElement | null;
       if (target) {
@@ -299,8 +312,8 @@ function LiveContent() {
         if (target.closest('[data-channel-list]')) return;
       }
       e.preventDefault();
-      if (e.key === 'Backspace') backToPrevChannel();
-      else switchChannelByOffset(e.key === 'ArrowDown' ? 1 : -1);
+      if (isBack) backToPrevChannel();
+      else switchChannelByOffset(delta);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -411,6 +424,7 @@ function LiveContent() {
                         ? 'text-muted hover:text-accent hover:bg-hover'
                         : 'text-faint/40 cursor-default'
                     )}
+                    data-tv-focusable
                     aria-label="上一个频道"
                     title={lastChannelRef.current ? `上一个频道：${lastChannelRef.current.name}（Backspace）` : '暂无上一个频道'}
                     onClick={backToPrevChannel}
@@ -428,7 +442,7 @@ function LiveContent() {
                     data-tv-focusable
                     className="rounded-md p-2 text-muted hover:text-accent hover:bg-hover transition-colors"
                     aria-label="上一台"
-                    title="上一台（↑）"
+                    title="上一台（TV：ChannelUp/PageUp；电脑：↑）"
                     onClick={goPrevChannel}
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -444,7 +458,7 @@ function LiveContent() {
                     data-tv-focusable
                     className="rounded-md p-2 text-muted hover:text-accent hover:bg-hover transition-colors"
                     aria-label="下一台"
-                    title="下一台（↓）"
+                    title="下一台（TV：ChannelDown/PageDown；电脑：↓）"
                     onClick={goNextChannel}
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
