@@ -40,7 +40,7 @@ import {
   MAX_REFRESH_RETRY,
   SINGLE_LOOP_GAP_MS,
 } from '@/lib/music/player-core';
-import { hasNativeMedia, isShell, shellMediaPause, shellMediaPlay, shellMediaQueue, shellMediaSeek, shellMediaStop, shellMediaMeta, shellKeepAwake, onMediaState } from '@/lib/shell-bridge';
+import { hasNativeMedia, isShell, shellMediaPause, shellMediaPlay, shellMediaQueue, shellMediaSeek, shellMediaStop, shellMediaMeta, shellMediaVolume, shellKeepAwake, onMediaState } from '@/lib/shell-bridge';
 import { diag } from '@/lib/diag-log';
 import { musicBitrateOf, nativeDurationSeconds, nativePositionSeconds } from '@/lib/music/media-units';
 import { resolveTrackChange } from '@/lib/music/native-track-sync';
@@ -598,6 +598,8 @@ export function MusicPlayerBar() {
     if (graph) graph.outGain.gain.value = plan.gain;
     audio.muted = plan.elementMuted;
     audio.volume = plan.elementVolume;
+    // 原生托管：出声的是原生 ExoPlayer，音量必须单独下发，否则拖动音量条无反应。
+    if (nativeMedia) shellMediaVolume(volume, muted);
   }, [volume, muted, nativeMedia, track, src]);
 
   useEffect(() => {
@@ -807,7 +809,9 @@ export function MusicPlayerBar() {
             index: globalIndex,
             track: nextTrack,
             currentTime: 0,
-            duration: nextTrack.duration || st2.duration,
+            // 新歌时长以「原生回传的真实值」为准；source duration 只是源数据估算，
+            // 不能回落到上一首的 st2.duration（会显示上一首的曲长）。
+            duration: st2.duration || nextTrack.duration || 0,
             playing: true,
             wanting: true,
             error: null,
@@ -1238,6 +1242,10 @@ export function MusicPlayerBar() {
         }}
         onEnded={handleEnded}
         onError={(e) => {
+          // 壳内有原生播放器时，出声的是原生 ExoPlayer，这个 <audio> 是静音占位。
+          // 切后台 / 直链重取 / 回前台的时序竞争会让静音元素偶发触发 error 事件，
+          // 但原生一直在正常播 —— 若据此置 error 就会误报「音频加载失败」。
+          if (nativeMedia) return;
           const audio = e.currentTarget;
           const st = useMusicPlayer.getState();
           /**

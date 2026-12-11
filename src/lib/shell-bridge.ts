@@ -21,6 +21,8 @@ export type ShellMessageType =
   | 'media-meta'
   | 'media-queue'
   | 'media-stop'
+  /** 用户拖音量条：壳内真正出声的是原生 ExoPlayer，音量必须单独下发 */
+  | 'media-volume'
   | 'keep-awake-on'
   | 'keep-awake-off'
   | 'open-external'
@@ -72,6 +74,7 @@ export const SHELL_MESSAGE_TYPES: readonly ShellMessageType[] = [
   'media-meta',
   'media-queue',
   'media-stop',
+  'media-volume',
   'keep-awake-on',
   'keep-awake-off',
   'open-external',
@@ -409,6 +412,18 @@ export function shellMediaMeta(meta: MediaMeta): void {
 
 export function shellMediaStop(): void {
   sendToShell('media-stop', {});
+}
+
+/**
+ * 把用户音量下发给原生播放器。
+ *
+ * 壳内有原生播放器时，出声的是原生 ExoPlayer，网页 <audio> 是静音占位元素
+ * （它的 volume/muted 会被 audioOutputPlan 强制成 0，避免双声道）。
+ * 不把音量发下来，音量条拖动在原生播放时完全没反应。
+ */
+export function shellMediaVolume(volume: number, muted: boolean): void {
+  const v = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0;
+  sendToShell('media-volume', { volume: muted ? 0 : v, muted });
 }
 
 /** 屏幕常亮（TV 上播放必须开） */

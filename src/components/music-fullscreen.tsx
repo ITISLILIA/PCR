@@ -874,7 +874,11 @@ export function MusicFullscreen() {
                   <button key={src.key} type="button" className="ms-btn" data-tv-focusable
                     data-active={musicSourceKey === src.key ? 'true' : undefined}
                     aria-label={'音源：' + src.name} title={'音源：' + src.name}
-                    onClick={() => updateSettings({ musicSourceKey: src.key })}>{src.name}</button>
+                    onClick={() => {
+                      updateSettings({ musicSourceKey: src.key });
+                      // 切换音源后立即用新源重取当前曲直链并续播，不等下一首
+                      actions.retry();
+                    }}>{src.name}</button>
                 ))}
               </div>
               {/* 音质：写入 store.musicBitrate，取链走 musicBitrateOf() 即时生效 */}
@@ -884,7 +888,11 @@ export function MusicFullscreen() {
                   <button key={br} type="button" className="ms-btn" data-tv-focusable
                     data-active={musicBitrate === br ? 'true' : undefined}
                     aria-label={'音质 ' + br + ' kbps'} title={'音质 ' + br + ' kbps'}
-                    onClick={() => updateSettings({ musicBitrate: br })}>{br}k</button>
+                    onClick={() => {
+                      updateSettings({ musicBitrate: br });
+                      // 切档立即生效：用新码率重取当前曲直链并从当前播放位置续播
+                      actions.retry();
+                    }}>{br}k</button>
                 ))}
               </div>
               {/* 悬浮歌词：开关 + 字号 + 透明度，与播放条快捷按钮/小窗共用同一份设置 */}
