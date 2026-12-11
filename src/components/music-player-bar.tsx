@@ -146,6 +146,13 @@ export function MusicPlayerBar() {
   /** 原生是否已经在托管队列（托管后单曲下发一律跳过） */
   const nativeQueueLiveRef = useRef(false);
   /**
+   * 已下发给原生的「队列段身份」签名（段内全部歌曲 key 拼接）。
+   * 自动切歌时原生自己前移到下一首，队列内容（歌曲集合）没变、只是 index 指针前移，
+   * 此时若再 shellMediaQueue 会重建队列、偶发把播放头打回 0（真机偶发复现）。
+   * 用这个签名识别「段没变、只是指针动了」，跳过重建。
+   */
+  const nativeQueueKeysRef = useRef<string>('');
+  /**
    * 上次下发整段队列时「当前曲目的身份 + 段基准」。
    * 回前台 / 重取链会让 src 的签名参数变化，但如果曲目身份没变、直链指向同一资源，
    * 就不能再下发整段（setMediaItems 会把播放头打回 0）。
@@ -454,18 +461,34 @@ export function MusicPlayerBar() {
       // 歌词是异步补进 items 的，队列对象本身没变：单独写进 ref，
       // 供「队列没变、只缺歌词」时补发一次（见下面的补发 effect）。
       nativeLyricsRef.current = items.map((it) => it.lyrics ?? '');
-      nativeSegBaseRef.current = st.index;
       nativeQueueLiveRef.current = true;
-      nativeSrcRef.current = items[0]?.uri ?? nativeSrcRef.current;
+      const newSrc = items[0]?.uri ?? nativeSrcRef.current;
       /**
-       * 暂停中不要下发队列：原生 setQueue 会 setMediaItems + prepare，
-       * 而 prepare 完成后 ExoPlayer 会按 playWhenReady 自己开播——
-       * 用户看到的就是「按了暂停又唱起来」。恢复播放时本 effect 会因 src/wanting 变化重跑。
+       * 关键：区分「队列内容真的变了」和「只是自动切歌让 index 指针前移」。
+       *
+       * 自动切歌时原生自己前移到下一首，队列内容（歌曲集合）没变，只是 index 变了。
+       * 此时原生已持有整段队列并正在播新歌，若再 shellMediaQueue(items, 0) 会
+       * setMediaItems 重建队列：新歌刚起步在缓冲时 getCurrentPosition()≈0，
+       * startPos=0 就把播放头打回开头 —— 偶发表现为「自动切歌后（回前台时）从头重播」。
+       *
+       * 所以这里按「段内歌曲集合」判断：集合没变就跳过下发，原生继续播；
+       * 同时**不更新** segBase（原生队列仍是原始 [A,B,C,D…]），queueIndex 在原队列里
+       * 继续累加，trackSeq→全局 index 的映射依然正确。只有队列内容真变了才重建+重设 segBase。
        */
+      const queueKeys = st.queue.map((q) => q.key).join('|');
+      const segmentUnchanged =
+        nativeQueueLiveRef.current && nativeQueueKeysRef.current === queueKeys;
+      nativeQueueKeysRef.current = queueKeys;
+      nativeSrcRef.current = newSrc;
       if (!useMusicPlayer.getState().wanting) {
         diag('info', 'music', '暂停中，暂不下发队列', { count: items.length });
         return;
       }
+      if (segmentUnchanged) {
+        diag('info', 'music', '队列段未变，跳过重建(自动切歌)', { index: st.index });
+        return;
+      }
+      nativeSegBaseRef.current = st.index;
       shellMediaQueue(items, 0);
       nativeQueuedKeyRef.current = `${st.index}:${st.queue[st.index].key}`;
       diag('info', 'music', '原生队列已下发', { count: items.length, index: st.index });
