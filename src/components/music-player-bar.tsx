@@ -1173,7 +1173,14 @@ export function MusicPlayerBar() {
          * 这里只让时间轴驱动 + 分析器可读，不影响播放与续链（src 变化时 React 保留同一节点）。
          */
         crossOrigin="anonymous"
-        onPlay={() => useMusicPlayer.setState({ playing: true, buffering: false, wanting: true })}
+        onPlay={() => {
+          // 壳内 <audio> 是静音占位，onPlay 只是原生 ExoPlayer 的"回声"：
+          // 若也把 wanting 置 true，用户点暂停后这里又把意图改回播放，
+          // 1109 分支随即下发 media-play 把原生重新拉起 —— 表现为「按了暂停又自己唱起来」。
+          // 壳内播放状态唯一可信来源是原生回传的 media-state，这里直接忽略。
+          if (nativeMedia) return;
+          useMusicPlayer.setState({ playing: true, buffering: false, wanting: true });
+        }}
         /**
          * 壳内音频元素的 play/pause 不是"事实"，只是"回声"：
          * ExoPlayer 从暂停恢复时会短暂 detach/re-attach 音频输出，WebView 的
