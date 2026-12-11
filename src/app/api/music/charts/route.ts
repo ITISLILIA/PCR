@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { listMusicCharts, fetchMusicChart, describeMusicError } from '@/lib/music/server';
+import { listMusicCharts, listMusicChartsNcm, fetchMusicChart, describeMusicError } from '@/lib/music/server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -12,7 +12,9 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   try {
     const chartKey = (sp.get('chart') || sp.get('key') || '').trim();
-    const charts = listMusicCharts(sp.get('source'));
+    // 首选自建 NCM 的 65 个官方榜单（稳定）；NCM 挂时回落到 gdstudio 4 个
+    let charts = await listMusicChartsNcm();
+    if (charts.length === 0) charts = listMusicCharts(sp.get('source'));
     if (!chartKey) {
       const body: Record<string, unknown> = { charts };
       if (charts.length === 0) body.error = '该音源暂无排行榜，已切换为搜索模式';

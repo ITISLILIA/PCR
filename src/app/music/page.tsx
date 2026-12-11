@@ -34,6 +34,7 @@ import {
   MUSIC_SOURCES_CHANGED_EVENT,
   CLIENT_MUSIC_SOURCES as MUSIC_SOURCES,
   clientSourceHasCharts,
+  coverProxyUrl,
   type ClientMusicSourceKey as MusicSourceKey,
 } from '@/lib/music/api-client';
 import type { MusicSourceConfig } from '@/lib/types';
@@ -53,7 +54,7 @@ import {
   type MusicHistoryEntry,
   type MusicPlaylistEntry,
 } from '@/lib/db';
-import type { MusicChart, MusicTrack } from '@/lib/types';
+import type { MusicAlbum, MusicArtist, MusicChart, MusicPlaylist, MusicSearchType, MusicTrack } from '@/lib/types';
 import { parseShareLink } from '@/lib/music/share-link';
 import { PlayIcon, PlusCircleIcon, SearchIcon, TrashIcon } from '@/components/music-icons';
 import './music-stage.css';
@@ -160,6 +161,11 @@ function MusicPageContent() {
   const [keyword, setKeyword] = useState(urlQuery);
 
   const [results, setResults] = useState<MusicTrack[]>([]);
+  // 多类型搜索（歌曲/歌单/歌手/专辑）：默认歌曲；非歌曲走自建网易云稳定通道
+  const [searchType, setSearchType] = useState<MusicSearchType>('song');
+  const [typeAlbums, setTypeAlbums] = useState<MusicAlbum[]>([]);
+  const [typeArtists, setTypeArtists] = useState<MusicArtist[]>([]);
+  const [typePlaylists, setTypePlaylists] = useState<MusicPlaylist[]>([]);
   // 最近一次聚合搜索命中的音源数（展示「已聚合 N 个音源」徽标用）
   const aggSourceCountRef = useRef(0);
   const [loading, setLoading] = useState(false);
@@ -314,18 +320,39 @@ function MusicPageContent() {
 
   const favoritesMap = useFavoriteMap(visibleTracks);
 
-  const doSearch = useCallback(async (kw: string, src: 'auto' | string) => {
+  const doSearch = useCallback(async (kw: string, src: 'auto' | string, type?: MusicSearchType) => {
     const q = kw.trim();
     if (!q) {
       setError('请输入歌名、歌手或专辑');
       return;
     }
+    const st = type ?? searchType;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     setLoading(true);
     setError(null);
     setSearched(true);
+    // 歌单 / 歌手 / 专辑：走自建 NCM（唯一稳定支持四类搜索的通道）
+    if (st !== 'song') {
+      setTypeAlbums([]); setTypeArtists([]); setTypePlaylists([]);
+      try {
+        const res = await musicApi.search({ q, type: st, source: 'netease', limit: 50 }, controller.signal);
+        if (controller.signal.aborted) return;
+        setTypeAlbums(res.albums || []);
+        setTypeArtists(res.artists || []);
+        setTypePlaylists(res.playlists || []);
+        setResults([]);
+        if (!(res.albums?.length || res.artists?.length || res.playlists?.length)) setError(res.error || '没有找到相关内容，换个关键词试试');
+        return;
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setError(err instanceof MusicApiError ? err.message : '搜索失败，请稍后重试');
+        return;
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
     try {
       // auto：走服务端聚合接口（/api/music/aggregate，6s/源超时，服务端归一化合并）；
       // 指定音源：仍客户端并发（用户点名的源排最前）。
@@ -533,6 +560,38 @@ function MusicPageContent() {
     void doSearch(q, source);
     router.replace('/music?q=' + encodeURIComponent(q) + '&source=' + encodeURIComponent(source), { scroll: false });
   };
+
+  /**
+   * 打开歌单 / 歌手 / 专辑详情：拉取曲目后以「歌曲列表」呈现并播放第一首。
+   * 歌手即其热门歌曲列表，歌单即歌单曲目，专辑即专辑曲目——统一走搜索结果区，
+   * 复用现有的播放 / 加入队列 / 换源能力，不必单独造一个详情视图。
+   */
+  const openMusicEntity = useCallback(async (type: 'playlist' | 'artist' | 'album', id: string, name: string) => {
+    setLoading(true);
+    setError(null);
+    setTypeAlbums([]);
+    setTypeArtists([]);
+    setTypePlaylists([]);
+    setSearchType('song');
+    setResults([]);
+    try {
+      const res = await musicApi.detail({ type, id, source: 'netease' });
+      const tracks = res.playlistTracks || [];
+      if (!tracks.length) {
+        setError('「' + name + '」暂无可播放曲目，换个内容试试');
+        return;
+      }
+      setKeyword(name);
+      setSearched(true);
+      setResults(tracks);
+      setAggItems([]);
+      play(tracks[0]);
+    } catch {
+      setError('加载「' + name + '」失败，请稍后重试');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   const switchSource = (next: string) => {
     setSource(next);
@@ -772,12 +831,46 @@ function MusicPageContent() {
           <section className="min-w-0">
             {tab === 'search' && (
               <>
+                {/* 搜索类型切换：歌曲 / 歌单 / 歌手 / 专辑（非歌曲走自建网易云稳定通道） */}
+                <div className="flex items-center gap-1 mb-2 overflow-x-auto scrollbar-thin" role="tablist" aria-label="搜索类型">
+                  {(['song', 'playlist', 'artist', 'album'] as MusicSearchType[]).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      data-tv-focusable
+                      role="tab"
+                      aria-selected={searchType === t}
+                      onClick={() => {
+                        setSearchType(t);
+                        if (keyword) void doSearch(keyword, source, t);
+                      }}
+                      className={cn(
+                        'px-3 py-1 rounded-full text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+                        searchType === t ? 'bg-accent text-on-accent' : 'bg-chip text-muted hover:text-content'
+                      )}
+                    >
+                      {t === 'song' ? '歌曲' : t === 'playlist' ? '歌单' : t === 'artist' ? '歌手' : '专辑'}
+                    </button>
+                  ))}
+                </div>
                 {loading && <LoadingState label="正在搜索…" />}
                 {!loading && error && <ErrorState message={error} onRetry={() => void doSearch(keyword, source)} />}
-                {!loading && !error && searched && results.length === 0 && (
+                {!loading && !error && searched && searchType !== 'song' && (
+                  <TypeResults
+                    type={searchType}
+                    albums={typeAlbums}
+                    artists={typeArtists}
+                    playlists={typePlaylists}
+                    onPlayTrack={(t) => play(t)}
+                    onOpenPlaylist={(id, name) => void openMusicEntity('playlist', id, name)}
+                    onOpenArtist={(id, name) => void openMusicEntity('artist', id, name)}
+                    onOpenAlbum={(id, name) => void openMusicEntity('album', id, name)}
+                  />
+                )}
+                {!loading && !error && searched && searchType === 'song' && results.length === 0 && (
                   <EmptyState icon="search" title="没有找到相关歌曲" description="换个关键词，或切换到另一个音源试试" />
                 )}
-                {!loading && !error && results.length > 0 && (
+                {!loading && !error && searchType === 'song' && results.length > 0 && (
                   <>
                     {listHeader(results.length, '搜索「' + keyword + '」共 ' + results.length + ' 首' + (aggSourceCountRef.current > 1 ? ' · 已聚合 ' + aggSourceCountRef.current + ' 个音源' : ''))}
                     <div>{results.map((t, i) => rowNode(t, i))}</div>
@@ -1277,6 +1370,86 @@ function PlaylistPanel({
           )}
         </div>
       ))}
+    </div>
+  );
+}
+
+
+/** 多类型搜索结果（歌单 / 歌手 / 专辑）卡片网格 */
+function TypeResults(props: {
+  type: MusicSearchType;
+  albums: MusicAlbum[];
+  artists: MusicArtist[];
+  playlists: MusicPlaylist[];
+  onPlayTrack: (t: MusicTrack) => void;
+  onOpenPlaylist: (id: string, name: string, cover?: string) => void;
+  onOpenArtist: (id: string, name: string) => void;
+  onOpenAlbum: (id: string, name: string) => void;
+}) {
+  const { type, albums, artists, playlists } = props;
+  if (type === 'playlist') {
+    return (
+      <div>
+        <p className="text-xs text-faint mb-2">{playlists.length > 0 ? '共 ' + playlists.length + ' 个歌单，点开即可播放' : ''}</p>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+          {playlists.map((pl) => {
+            const cover = coverProxyUrl(pl.cover) ?? pl.cover;
+            return (
+              <button key={pl.id} type="button" data-tv-focusable onClick={() => props.onOpenPlaylist(pl.id, pl.name, pl.cover)} className="group text-left rounded-lg overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
+                <div className="aspect-square bg-hover overflow-hidden rounded-lg">
+                  {cover ? <img src={cover} alt={pl.name} loading="lazy" className="h-full w-full object-cover" /> : <div className="h-full w-full flex items-center justify-center text-3xl text-faint">🎵</div>}
+                </div>
+                <div className="mt-2 px-0.5">
+                  <p className="text-sm text-content truncate">{pl.name}</p>
+                  <p className="text-xs text-faint truncate">{pl.creator ? pl.creator + ' · ' : ''}{pl.trackCount != null ? pl.trackCount + ' 首' : ''}</p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+  if (type === 'artist') {
+    return (
+      <div>
+        <p className="text-xs text-faint mb-2">{artists.length > 0 ? '共 ' + artists.length + ' 位歌手，点开看 TA 的热门歌曲' : ''}</p>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          {artists.map((ar) => {
+            const pic = coverProxyUrl(ar.picUrl) ?? ar.picUrl;
+            return (
+              <button key={ar.id} type="button" data-tv-focusable onClick={() => props.onOpenArtist(ar.id, ar.name)} className="group text-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
+                <div className="aspect-square rounded-full overflow-hidden bg-hover mx-auto">
+                  {pic ? <img src={pic} alt={ar.name} loading="lazy" className="h-full w-full object-cover" /> : <div className="h-full w-full flex items-center justify-center text-3xl text-faint">👤</div>}
+                </div>
+                <p className="mt-2 text-sm text-content truncate">{ar.name}</p>
+                {ar.albumSize != null && <p className="text-xs text-faint">{ar.albumSize} 张专辑</p>}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <p className="text-xs text-faint mb-2">{albums.length > 0 ? '共 ' + albums.length + ' 张专辑，点开即可播放' : ''}</p>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+        {albums.map((al) => {
+          const cover = coverProxyUrl(al.picUrl) ?? al.picUrl;
+          return (
+            <button key={al.id} type="button" data-tv-focusable onClick={() => props.onOpenAlbum(al.id, al.name)} className="group text-left rounded-lg overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
+              <div className="aspect-square bg-hover overflow-hidden rounded-lg">
+                {cover ? <img src={cover} alt={al.name} loading="lazy" className="h-full w-full object-cover" /> : <div className="h-full w-full flex items-center justify-center text-3xl text-faint">💿</div>}
+              </div>
+              <div className="mt-2 px-0.5">
+                <p className="text-sm text-content truncate">{al.name}</p>
+                <p className="text-xs text-faint truncate">{al.artist?.join(' / ')}</p>
+              </div>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

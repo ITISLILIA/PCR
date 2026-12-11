@@ -30,7 +30,7 @@ import type {
   MusicLyricResponse,
   MusicSourceConfig,
 } from '@/lib/types';
-import { fetchUpstream } from '@/lib/fetch-utils';
+import { fetchUpstream, fetchUpstreamJson } from '@/lib/fetch-utils';
 import { customSourceAdapterKey } from './custom-source-config';
 import { fetchKrc } from './krc-source';
 import {
@@ -68,6 +68,50 @@ export const CHART_TIMEOUT_MS = 25000;
 const CHART_STALE_TTL_MS = 60 * 60 * 1000;
 /** 搜索结果硬上限（与 route 层、契约一致） */
 export const MUSIC_SEARCH_LIMIT = 50;
+
+/**
+ * 自建网易云音乐 API（稳定音源）。
+ *
+ * 为什么自建：此前榜单/歌单/详情全走 gdstudio（第三方聚合在线服务），
+ * 上游一挂整个音乐 Tab 的榜单/歌单就空。本机部署 NeteaseCloudMusicApi，
+ * 经 nginx 灰云子域 dl.lili123.eu.org/musicapi 暴露，实测只读接口
+ * （toplist / playlist/detail / search / lyric）3 轮全部稳定。
+ *
+ * 直链注意：网易云 song/url 对数据中心 IP 有 -460 风控，直链仍走跨源
+ * （酷我/落雪，见 MUSIC_URL_PRIORITY），NCM 只做榜单/歌单/歌手/搜索/歌词。
+ */
+export const NCM_BASE =
+  process.env.LIBRETV_NCM_BASE || 'https://dl.lili123.eu.org/musicapi';
+
+async function ncmGet<T>(path: string, params?: Record<string, string | number>): Promise<T> {
+  const sp = new URLSearchParams();
+  if (params) {
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') sp.set(k, String(v));
+  }
+  const qs = sp.toString();
+  const url = NCM_BASE + path + (qs ? '?' + qs : '');
+  const data = await fetchUpstreamJson<T>(url, { timeoutMs: CHART_TIMEOUT_MS, retries: 1 });
+  if (data && typeof data === 'object' && 'code' in (data as Record<string, unknown>) && (data as { code?: number }).code === 200) return data;
+  return data;
+}
+
+/** NCM 榜单列表（/toplist 返回 65 个官方榜单，远超 gdstudio 的 4 个） */
+interface NcmChartListResp { list?: { id?: number | string; name?: string }[] }
+export async function listMusicChartsNcm(): Promise<MusicChart[]> {
+  const cacheKey = 'ncm:charts';
+  const cached = cacheGet<MusicChart[]>(miscCache, cacheKey);
+  if (cached) return cached;
+  try {
+    const data = await ncmGet<NcmChartListResp>('/toplist');
+    const list = (data?.list || [])
+      .filter((c) => c?.id != null && c?.name)
+      .map((c) => ({ key: String(c.id), name: String(c.name), source: 'netease' as const }));
+    if (list.length > 0) cacheSet(miscCache, cacheKey, list, LIST_CACHE_TTL_MS);
+    return list;
+  } catch {
+    return [];
+  }
+}
 
 // MusicUrlResponse 由 src/lib/types.ts 唯一定义（契约 §10 C1），这里直接复用，
 // 不再本地重声明，避免两处字段漂移。服务端额外语义：
@@ -255,6 +299,117 @@ export function normalizeSearchType(input: string | null | undefined): MusicSear
   return 'song';
 }
 
+// —— 自建 NCM 多类型搜索（歌曲/专辑/歌手/歌单） ——
+
+const NCM_SEARCH_TYPE_CODE: Record<MusicSearchType, string> = { song: '1', album: '10', artist: '100', playlist: '1000' };
+const NCM_SEARCH_RESULT_KEY: Record<MusicSearchType, string> = { song: 'songs', album: 'albums', artist: 'artists', playlist: 'playlists' };
+
+interface NcmSearchResp {
+  result?: {
+    songs?: unknown[];
+    albums?: unknown[];
+    artists?: unknown[];
+    playlists?: unknown[];
+    songCount?: number;
+    albumCount?: number;
+    artistCount?: number;
+    playlistCount?: number;
+  };
+}
+
+export interface NcmSearchResult {
+  tracks: MusicTrack[];
+  albums: MusicAlbum[];
+  artists: MusicArtist[];
+  playlists: MusicPlaylist[];
+  total: number;
+  error?: string;
+}
+
+function albumArtistOf(v: unknown): string[] {
+  if (Array.isArray(v)) {
+    return v
+      .map((x) => (x && typeof x === 'object' ? String((x as { name?: unknown }).name ?? '') : ''))
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  if (v && typeof v === 'object') {
+    const name = (v as { name?: unknown }).name;
+    return name ? [String(name).trim()] : [];
+  }
+  return [];
+}
+
+/**
+ * 多类型搜索：NCM /search?type=1|10|100|1000。
+ * 自建 NCM 是唯一稳定支持四类搜索的通道（gdstudio/kuwo 只出歌曲），
+ * 榜单/歌单/歌手/专辑全部走它。返回原始网易云结构。
+ */
+export async function searchNcmByType(
+  type: MusicSearchType,
+  keyword: string,
+  page = 1,
+  limit = 20,
+): Promise<NcmSearchResult> {
+  const empty: NcmSearchResult = { tracks: [], albums: [], artists: [], playlists: [], total: 0 };
+  const kw = (keyword || '').trim().slice(0, 100);
+  if (!kw) return empty;
+  const p = Math.max(1, Math.min(100, Number(page) || 1));
+  const lim = Math.max(1, Math.min(MUSIC_SEARCH_LIMIT, Number(limit) || 20));
+  try {
+    const data = await ncmGet<NcmSearchResp>('/search', {
+      keywords: kw,
+      type: NCM_SEARCH_TYPE_CODE[type],
+      limit: lim,
+      offset: (p - 1) * lim,
+    });
+    const r = (data?.result || {}) as Record<string, unknown>;
+    const raw = r[NCM_SEARCH_RESULT_KEY[type]];
+    if (!Array.isArray(raw)) return empty;
+    const out: NcmSearchResult = { tracks: [], albums: [], artists: [], playlists: [], total: 0 };
+    for (const x of raw) {
+      const it = x as Record<string, unknown>;
+      if (!it?.id || !it?.name) continue;
+      if (type === 'song') {
+        const t = normalizeGdPlaylistTrack(x as never, 'netease');
+        if (t) out.tracks.push(t);
+      } else if (type === 'album') {
+        out.albums.push({
+          id: String(it.id),
+          name: String(it.name),
+          artist: albumArtistOf(it.artist ?? it.artists),
+          picUrl: typeof it.picUrl === 'string' ? it.picUrl : undefined,
+          trackCount: typeof it.size === 'number' ? it.size : undefined,
+          source: 'netease',
+        });
+      } else if (type === 'artist') {
+        out.artists.push({
+          id: String(it.id),
+          name: String(it.name),
+          picUrl: typeof it.picUrl === 'string' ? it.picUrl : undefined,
+          albumSize: typeof it.albumSize === 'number' ? it.albumSize : undefined,
+          source: 'netease',
+        });
+      } else {
+        const creator = it.creator as { nickname?: unknown } | undefined;
+        out.playlists.push({
+          id: String(it.id),
+          name: String(it.name),
+          cover: typeof it.coverImgUrl === 'string' ? it.coverImgUrl : undefined,
+          creator: creator?.nickname ? String(creator.nickname) : undefined,
+          trackCount: typeof it.trackCount === 'number' ? it.trackCount : undefined,
+          description: typeof it.description === 'string' ? it.description : undefined,
+          source: 'netease',
+        });
+      }
+    }
+    out.total = out.tracks.length + out.albums.length + out.artists.length + out.playlists.length;
+    return out;
+  } catch {
+    return empty;
+  }
+}
+
 /** 供 /api/music/search 直接使用：组包成契约里的 MusicSearchResponse */
 export async function searchMusicResponse(params: {
   keyword: string;
@@ -265,6 +420,22 @@ export async function searchMusicResponse(params: {
   custom?: MusicSourceConfig | null;
 }): Promise<MusicSearchResponse> {
   const type = normalizeSearchType(params.type);
+  // 专辑 / 歌手 / 歌单：走自建 NCM（唯一稳定支持四类搜索的通道）
+  if (type !== 'song') {
+    const res = await searchNcmByType(type, params.keyword, params.page, params.limit);
+    const response: MusicSearchResponse = {
+      sourceKey: 'netease',
+      type,
+      list: res.tracks,
+      albums: res.albums,
+      artists: res.artists,
+      playlists: res.playlists,
+      total: res.total,
+    };
+    if (res.error) response.error = res.error;
+    else if (res.total === 0) response.error = '没有找到相关内容，换个关键词试试';
+    return response;
+  }
   const result = await searchMusic({
     keyword: params.keyword,
     source: params.source,
@@ -284,7 +455,6 @@ export async function searchMusicResponse(params: {
     total: list.length,
   };
   if (result.error) response.error = result.error;
-  else if (type !== 'song') response.error = '当前音源仅支持歌曲搜索，已按歌曲展示结果';
   return response;
 }
 
@@ -590,26 +760,64 @@ export interface MusicChartResult {
 }
 
 /** 拉取榜单曲目（走 gdstudio types=playlist，返回的是网易云原始结构） */
+/**
+ * NCM /playlist/detail 的返回（网易云原始结构，tracks 可经 normalizeGdPlaylistTrack 归一化）。
+ */
+interface NcmPlaylistDetail {
+  playlist?: {
+    id?: number | string;
+    name?: string;
+    coverImgUrl?: string;
+    trackCount?: number;
+    tracks?: unknown[];
+    creator?: { nickname?: string };
+  };
+}
+
 export async function fetchMusicChart(chartKey: string, limit = 50): Promise<MusicChartResult> {
   const key = (chartKey || '').trim();
   const known = NETEASE_CHARTS.find((c) => c.key === key);
-  if (!known) return { chart: { key, name: '未知榜单', source: 'netease' }, list: [], error: '未知榜单' };
+  const fallbackName = known?.name || '网易云榜单';
   const cap = Math.max(1, Math.min(200, Number(limit) || 50));
   const cacheKey = 'chart:' + key + ':' + cap;
   const cached = cacheGet<{ list: MusicTrack[]; chart: MusicChart }>(miscCache, cacheKey);
   if (cached) return cached;
 
+  let lastErr: unknown;
+  // 首选：自建 NCM（稳定，榜单 65 个全支持）
+  try {
+    const data = await ncmGet<NcmPlaylistDetail>('/playlist/detail', { id: key });
+    const tracks = data?.playlist?.tracks;
+    if (!Array.isArray(tracks) || tracks.length === 0) throw new Error('榜单数据格式异常');
+    const list: MusicTrack[] = [];
+    for (const raw of tracks) {
+      const t = normalizeGdPlaylistTrack(raw as never, 'netease');
+      if (t) list.push(t);
+      if (list.length >= cap) break;
+    }
+    const chart: MusicChart = {
+      key,
+      name: data.playlist?.name || fallbackName,
+      source: 'netease',
+      cover: data.playlist?.coverImgUrl,
+      trackIds: list.map((t) => t.id),
+    };
+    const value = { chart, list };
+    if (list.length > 0) cacheSet(miscCache, cacheKey, value, LIST_CACHE_TTL_MS);
+    return value;
+  } catch (err) {
+    lastErr = err;
+  }
+
+  // 兜底：gdstudio types=playlist
   try {
     const sp = new URLSearchParams({ types: 'playlist', source: 'netease', id: key });
     const res = await fetchUpstream(GD_API + '?' + sp.toString(), {
       timeoutMs: CHART_TIMEOUT_MS,
-      // 慢网下次拉要十几秒，超过时限宁可再来一次也别直接放弃
       retries: 1,
     });
     if (!res.ok) throw new Error('上游返回 HTTP ' + res.status);
-    const data = (await res.json()) as {
-      playlist?: { tracks?: unknown[]; name?: string; coverImgUrl?: string; trackCount?: number };
-    };
+    const data = (await res.json()) as NcmPlaylistDetail;
     const tracks = data?.playlist?.tracks;
     if (!Array.isArray(tracks)) throw new Error('榜单数据格式异常');
     const list: MusicTrack[] = [];
@@ -620,7 +828,7 @@ export async function fetchMusicChart(chartKey: string, limit = 50): Promise<Mus
     }
     const chart: MusicChart = {
       key,
-      name: data.playlist?.name || known.name,
+      name: data.playlist?.name || fallbackName,
       source: 'netease',
       cover: data.playlist?.coverImgUrl,
       trackIds: list.map((t) => t.id),
@@ -629,17 +837,19 @@ export async function fetchMusicChart(chartKey: string, limit = 50): Promise<Mus
     if (list.length > 0) cacheSet(miscCache, cacheKey, value, LIST_CACHE_TTL_MS);
     return value;
   } catch (err) {
-    // 慢网兜底：有旧数据就先给旧的（带一句说明），别把用户堵在错误页
-    const stale = cacheGetStale<{ list: MusicTrack[]; chart: MusicChart }>(
-      miscCache,
-      cacheKey,
-      CHART_STALE_TTL_MS
-    );
-    if (stale && stale.list.length > 0) {
-      return { ...stale, error: '音源响应慢，先展示上次取到的榜单' };
-    }
-    return { chart: { ...known }, list: [], error: describeMusicError(err) };
+    lastErr = err;
   }
+
+  // 慢网兜底：有旧数据就先给旧的（带一句说明），别把用户堵在错误页
+  const stale = cacheGetStale<{ list: MusicTrack[]; chart: MusicChart }>(
+    miscCache,
+    cacheKey,
+    CHART_STALE_TTL_MS
+  );
+  if (stale && stale.list.length > 0) {
+    return { ...stale, error: '音源响应慢，先展示上次取到的榜单' };
+  }
+  return { chart: { key, name: fallbackName, source: 'netease' }, list: [], error: describeMusicError(lastErr) };
 }
 
 // —— 详情（专辑 / 歌单 / 歌手） ——
@@ -671,7 +881,29 @@ export async function fetchMusicDetailResponse(params: {
   const cached = cacheGet<MusicDetailResponse>(miscCache, cacheKey);
   if (cached) return cached;
 
+  // 歌单详情：NCM /playlist/detail 优先，失败回落 gdstudio
   if (type === 'playlist') {
+    try {
+      const data = await ncmGet<NcmPlaylistDetail>('/playlist/detail', { id });
+      const p = data?.playlist;
+      if (p && Array.isArray(p.tracks)) {
+        const tracks = tracksFrom(p.tracks, 'netease');
+        const playlist: MusicPlaylist = {
+          id: p.id != null ? String(p.id) : id,
+          name: p.name || '歌单',
+          cover: p.coverImgUrl,
+          creator: p.creator?.nickname,
+          trackCount: p.trackCount ?? tracks.length,
+          source: 'netease',
+        };
+        const value: MusicDetailResponse = { playlist, playlistTracks: tracks };
+        cacheSet(miscCache, cacheKey, value, DETAIL_CACHE_TTL_MS);
+        return value;
+      }
+      throw new Error('歌单数据格式异常');
+    } catch {
+      // 落到 gdstudio
+    }
     try {
       const sp = new URLSearchParams({ types: 'playlist', source, id });
       const res = await fetchUpstream(GD_API + '?' + sp.toString(), {
@@ -681,14 +913,8 @@ export async function fetchMusicDetailResponse(params: {
       if (!res.ok) throw new Error('上游返回 HTTP ' + res.status);
       const data = (await res.json()) as {
         playlist?: {
-          id?: string | number;
-          name?: string;
-          coverImgUrl?: string;
-          cover?: string;
-          creator?: { nickname?: string };
-          trackCount?: number;
-          description?: string;
-          tracks?: unknown[];
+          id?: string | number; name?: string; coverImgUrl?: string; cover?: string;
+          creator?: { nickname?: string }; trackCount?: number; description?: string; tracks?: unknown[];
         };
         detail?: string;
       };
@@ -712,8 +938,52 @@ export async function fetchMusicDetailResponse(params: {
     }
   }
 
-  const label = type === 'album' ? '专辑' : '歌手';
-  return { error: '当前音源暂不支持' + label + '详情，可在搜索框直接搜索' + label + '名称' };
+  // 歌手详情：NCM /artist/detail
+  if (type === 'artist') {
+    try {
+      const data = await ncmGet<{
+        data?: { artist?: { id?: number | string; name?: string; picUrl?: string; img1v1Url?: string; cover?: string; alias?: unknown[]; trans?: string; albumSize?: number; fansSize?: number } };
+      }>('/artist/detail', { id });
+      const a = data?.data?.artist;
+      if (!a || !a.id) throw new Error('歌手数据格式异常');
+      const artist: MusicArtist = {
+        id: String(a.id),
+        name: a.name || '歌手',
+        picUrl: a.picUrl || a.img1v1Url || a.cover,
+        albumSize: a.albumSize,
+        source: 'netease',
+      };
+      const value: MusicDetailResponse = { artist };
+      cacheSet(miscCache, cacheKey, value, DETAIL_CACHE_TTL_MS);
+      return value;
+    } catch {
+      return { error: '歌手详情暂不可用，请稍后重试' };
+    }
+  }
+
+  // 专辑详情：NCM /album
+  try {
+    const data = await ncmGet<{
+      album?: { id?: number | string; name?: string; artist?: { name?: string }; coverUrl?: string; picUrl?: string; size?: number };
+      songs?: unknown[];
+    }>('/album', { id });
+    const al = data?.album;
+    if (!al || !al.id) throw new Error('专辑数据格式异常');
+    const album: MusicAlbum = {
+      id: String(al.id),
+      name: al.name || '专辑',
+      artist: al.artist?.name ? [al.artist.name] : [],
+      picUrl: al.coverUrl || al.picUrl,
+      trackCount: al.size,
+      source: 'netease',
+    };
+    const tracks = tracksFrom(Array.isArray(data?.songs) ? data.songs : [], 'netease');
+    const value: MusicDetailResponse = { album, playlistTracks: tracks };
+    cacheSet(miscCache, cacheKey, value, DETAIL_CACHE_TTL_MS);
+    return value;
+  } catch (err) {
+    return { error: describeMusicError(err) };
+  }
 }
 
 export function makeArtist(id: string, name: string, picUrl?: string, source = 'netease'): MusicArtist {

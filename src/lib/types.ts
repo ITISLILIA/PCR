@@ -367,6 +367,12 @@ export interface MusicSearchResponse {
   sourceKey: string;
   type: MusicSearchType;
   list: MusicTrack[];
+  /** type=album 时的专辑结果 */
+  albums?: MusicAlbum[];
+  /** type=artist 时的歌手结果 */
+  artists?: MusicArtist[];
+  /** type=playlist 时的歌单结果 */
+  playlists?: MusicPlaylist[];
   total?: number;
   error?: string;
 }
