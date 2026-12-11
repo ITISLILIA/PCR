@@ -29,6 +29,7 @@ import {
   DESKTOP_CONTROL_HIDE_MS,
   TOUCH_CONTROL_HIDE_MS,
 } from '@/lib/control-hide';
+import { isTvEnv } from '@/lib/tv-focus';
 
 /** 片段时间统一保留 1 位小数：与面板展示保持一致，避免浮点尾巴 */
 const round1 = (v: number) => Math.round(v * 10) / 10;
@@ -130,6 +131,8 @@ export function PlayerShell({
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const artRef = useRef<any>(null);
+  // TV 遥控器没有字母键/鼠标：额外挂两个可聚焦按钮（倍速/全屏），普通端保持原样
+  const [isTv, setIsTv] = useState(false);
   const hlsRef = useRef<Hls | null>(null);
   const [error, setError] = useState('');
   const [hint, setHint] = useState('');
@@ -226,6 +229,34 @@ export function PlayerShell({
     setHint(text);
     if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
     hintTimerRef.current = setTimeout(() => setHint(''), 2500);
+  };
+
+  // 与 watch 页一致：客户端判断，SSR 上先按非 TV 渲染，挂载后再补上遥控按钮
+  useEffect(() => setIsTv(isTvEnv()), []);
+
+  /**
+   * TV 遥控器倍速：1 → 1.25 → 1.5 → 2 → 1。
+   * 与移动端长按倍速（touchstart/touchend 捕获并恢复 originalRate）互不干扰：
+   * 这里只改播放速度本身，并把 defaultPlaybackRate 同步到同一值，
+   * 使已有的 video:ratechange 跨集保持机制继续生效（换集/代理重建不丢倍速）。
+   */
+  const cycleTvPlaybackRate = () => {
+    const video = artRef.current?.video as HTMLVideoElement | undefined;
+    if (!video) return;
+    const rates = [1, 1.25, 1.5, 2];
+    const idx = rates.findIndex((r) => Math.abs(video.playbackRate - r) < 0.01);
+    const next = rates[(idx + 1) % rates.length];
+    video.playbackRate = next;
+    video.defaultPlaybackRate = next;
+    showHint(`${next} 倍速`);
+  };
+
+  /** TV 遥控器全屏/退出全屏：复用 ArtPlayer 的 fullscreen 属性（等价于原 F 快捷键） */
+  const toggleTvFullscreen = () => {
+    const art = artRef.current;
+    if (!art) return;
+    art.fullscreen = !art.fullscreen;
+    showHint(art.fullscreen ? '已进入全屏' : '已退出全屏');
   };
 
   // 片段缓存开启时调大 hls.js 自身缓冲，缓冲之外的空窗由预取器补齐
@@ -1411,6 +1442,37 @@ export function PlayerShell({
       {(!iframeSrc || iframeTakeover) && (
         <>
       <div ref={containerRef} className="w-full h-full" style={{ WebkitTouchCallout: 'none' }} />
+      {/* TV 遥控入口：React 渲染在 ArtPlayer 容器之外，切全屏/控件重绘都不会丢失。
+          两个按钮带 data-tv-focusable，方向键可聚焦、OK 触发 onClick；
+          非 TV 环境完全不渲染，桌面/手机 UI 零变化。 */}
+      {isTv && (
+        <div
+          className="absolute right-3 bottom-20 z-20 flex flex-col gap-2"
+          style={{ pointerEvents: 'none' }}
+          aria-label="播放遥控操作"
+        >
+          <button
+            type="button"
+            data-tv-focusable
+            aria-label="倍速"
+            onClick={cycleTvPlaybackRate}
+            className="rounded-full bg-black/75 px-4 py-2 text-sm font-medium text-white shadow-lg outline-none focus:ring-2 focus:ring-accent"
+            style={{ pointerEvents: 'auto' }}
+          >
+            倍速
+          </button>
+          <button
+            type="button"
+            data-tv-focusable
+            aria-label="全屏/放大"
+            onClick={toggleTvFullscreen}
+            className="rounded-full bg-black/75 px-4 py-2 text-sm font-medium text-white shadow-lg outline-none focus:ring-2 focus:ring-accent"
+            style={{ pointerEvents: 'auto' }}
+          >
+            全屏
+          </button>
+        </div>
+      )}
       {showPoster && !error && !iframeSrc && (
         <div
           className="absolute inset-0 bg-black pointer-events-none"
