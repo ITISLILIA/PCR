@@ -941,9 +941,12 @@ export async function fetchMusicDetailResponse(params: {
   // 歌手详情：NCM /artist/detail
   if (type === 'artist') {
     try {
-      const data = await ncmGet<{
-        data?: { artist?: { id?: number | string; name?: string; picUrl?: string; img1v1Url?: string; cover?: string; alias?: unknown[]; trans?: string; albumSize?: number; fansSize?: number } };
-      }>('/artist/detail', { id });
+      const [data, songsData] = await Promise.all([
+        ncmGet<{
+          data?: { artist?: { id?: number | string; name?: string; picUrl?: string; img1v1Url?: string; cover?: string; alias?: unknown[]; trans?: string; albumSize?: number; fansSize?: number } };
+        }>('/artist/detail', { id }),
+        ncmGet<{ songs?: unknown[] }>('/artist/songs', { id, limit: 50 }),
+      ]);
       const a = data?.data?.artist;
       if (!a || !a.id) throw new Error('歌手数据格式异常');
       const artist: MusicArtist = {
@@ -953,7 +956,9 @@ export async function fetchMusicDetailResponse(params: {
         albumSize: a.albumSize,
         source: 'netease',
       };
-      const value: MusicDetailResponse = { artist };
+      // 热门歌曲：/artist/songs 归一化后放进 playlistTracks（前端统一读它展示并播放）
+      const tracks = tracksFrom(Array.isArray(songsData?.songs) ? songsData.songs : [], 'netease');
+      const value: MusicDetailResponse = { artist, playlistTracks: tracks };
       cacheSet(miscCache, cacheKey, value, DETAIL_CACHE_TTL_MS);
       return value;
     } catch {

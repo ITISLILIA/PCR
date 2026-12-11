@@ -410,7 +410,9 @@ function MusicPageContent() {
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, []);
+    // searchType 必须在依赖里：切「歌单/歌手/专辑」后闭包才能拿到最新值，
+    // 否则点 tab 只改高亮、搜索仍走歌曲多源（真机/模拟器实测「搜索歌单无结果」）。
+  }, [searchType]);
 
   // 排行榜列表：切音源重新拉
   useEffect(() => {
@@ -557,7 +559,7 @@ function MusicPageContent() {
     }
     setKeyword(q);
     setTab('search');
-    void doSearch(q, source);
+    void doSearch(q, source, searchType);
     router.replace('/music?q=' + encodeURIComponent(q) + '&source=' + encodeURIComponent(source), { scroll: false });
   };
 
