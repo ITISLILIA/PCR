@@ -553,6 +553,13 @@ export function MusicPlayerBar() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !src) return;
+    /**
+     * 壳内有原生播放器时，出声的是原生 ExoPlayer，这个 <audio> 是静音的占位元素。
+     * 它的 play() 在直链重取/切歌/回前台的时序竞争下会偶发 reject（AbortError 等），
+     * 但原生一直在正常播 —— 若据此置 error 就会误报「播放失败，请重试」，
+     * 而声音其实没断。所以原生托管播放时跳过这个静音元素的 play()，交给原生。
+     */
+    if (nativeMedia) return;
     if (wanting) {
       audio.play().catch((err: unknown) => {
         // 自动播放策略：浏览器在无用户手势时会拒绝 play()，此时提示用户点一下
@@ -564,7 +571,7 @@ export function MusicPlayerBar() {
     } else {
       audio.pause();
     }
-  }, [wanting, src]);
+  }, [wanting, src, nativeMedia]);
 
   /**
    * 音量 / 静音 / 倍速。
