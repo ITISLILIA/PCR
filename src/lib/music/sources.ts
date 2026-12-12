@@ -36,6 +36,7 @@ import type { MusicTrack, MusicUrlResult, MusicLyric } from '@/lib/types';
 import { fetchUpstream } from '@/lib/fetch-utils';
 import { builtinMusicSources } from './source-registry';
 import { lyricHashFromId } from './krc-source';
+import { neteaseCoverUrl } from './netease-cover';
 
 /** 内部音源枚举：与 MusicTrack.source 一致 */
 export type MusicSourceKey = 'netease' | 'joox' | 'kuwo' | 'luoxue';
@@ -303,20 +304,20 @@ export type PicSpec = { url: string } | { picId: string; source: MusicSourceKey 
 
 
 /**
- * 网易云封面：旧公式 https://p2.music.126.net/<base64(picId)>/<picId>.jpg **已失效**。
+ * 网易云封面直连。
  *
- * 实测（2026-11-02）：picId=109951163038292176 的 base64 拼出的地址返回
- * 404 image/jpg 185 字节；p1/p3 镜像、去掉 ?param、带不带 Referer 全部 404。
- * 真实路径里那一段以 == 结尾的串（如 yD9vbpuILH-tqNRIaP640g==）并不是 picId 的
- * base64，而是独立的图片 token，无法由 picId 推导。
+ * ★ 2026-12-12 纠正了 2026-11-02 的错误结论。
+ *   当时把中间那段写成 base64(picId)（对数字串做 base64），拿到 404，于是判定
+ *   「官方公式已失效，那段 == 结尾的串是独立 token、无法由 picId 推导」。
+ *   实际算法是：picId 与 magic 串 '3go8&$8*3*3h0k(2)2' 逐字节 XOR → MD5 → base64
+ *   （**保留 '=' 填充**，只把 +/ 换成 -_）。实现与实测记录见 netease-cover.ts：
+ *   picId=109951163038292176 → yD9vbpuILH-tqNRIaP640g== → 200 image/jpg 48809B，
+ *   正是当初被当成「无法推导」的那一段。
  *
- * 唯一可靠来源是官方 song detail：songs[i].album.picUrl。
- * 因此这里不再做本地拼装，一律返回 null，由 fetchNeteaseCover 现取并缓存。
+ * 所以封面可以纯构造，不必再为每首歌打一次 song detail。
  */
 export function neteasePicUrl(picId: string, size = 300): string | null {
-  void picId;
-  void size;
-  return null;
+  return neteaseCoverUrl(picId, size);
 }
 
 /** album.picUrl 的缓存：封面在单次会话里反复用到，避免每次渲染都打一次上游 */

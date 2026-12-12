@@ -53,6 +53,24 @@ export function parseShareLink(input: string): ParsedShareLink | null {
     host = u.hostname.toLowerCase();
     pathname = u.pathname;
     search = u.search;
+    /**
+     * 网易云的用户主页/歌单有**两套**地址形态，用户复制到的大多带 hash：
+     *   https://music.163.com/#/user/home?id=32953014     ← App / 网页「我的主页」复制出来的
+     *   https://music.163.com/user/home?id=32953014
+     * 前者 id 与路径全在 hash 里，不拆 hash 就会被当成「根路径、无 id」而解析失败
+     * （用户看到的是「只支持网易云 / QQ 音乐的分享链接」）。这里把 hash 摊平到同一套
+     * pathname / search 变量上，后面的正则一个字都不用改。
+     */
+    const hash = u.hash.startsWith('#') ? u.hash.slice(1) : u.hash;
+    if (hash) {
+      const q = hash.indexOf('?');
+      const hashPath = q >= 0 ? hash.slice(0, q) : hash;
+      // 保留 hashQuery 的 '?' 前缀：下面所有取 id 的正则都写成 /[?&]id=/
+      // （要求分隔符），去掉它会让 "?id=123" 变成 "id=123" 而永远匹配不上。
+      const hashQuery = q >= 0 ? hash.slice(q) : '';
+      if (hashPath) pathname = pathname + '/' + hashPath.replace(/^\/+/, '');
+      if (hashQuery) search = search ? search + '&' + hashQuery.slice(1) : hashQuery;
+    }
   } catch {
     return null;
   }
@@ -79,10 +97,18 @@ export function parseShareLink(input: string): ParsedShareLink | null {
     const idFromQuery = /[?&](?:playlist|id)=(\d+)/.exec(search)?.[1] ?? null;
     const idFromPath = /\/(?:playlist|album|song)\/(\d+)/.exec(pathname)?.[1] ?? null;
     const id = idFromQuery ?? idFromPath;
+    /**
+     * 个人主页 https://y.qq.com/n/ryqq/profile?uid=120855094 —— 参数名是 uid 不是 id，
+     * 单独认一次，否则会被当成「无 id 的歌单」而解析失败。
+     * 注意：QQ 的用户歌单要登录才拿得到（GetPlaylistByUin 回 code:10006），
+     * 这里只负责把 id 认出来，能不能列歌单由服务端接口决定。
+     */
+    const uidFromQuery = /[?&]uid=(\d+)/.exec(search)?.[1] ?? null;
+    const isUser = /\/profile/.test(pathname) || uidFromQuery != null;
     return {
       platform: 'qq',
-      kind: 'playlist',
-      id: isShort ? null : id,
+      kind: isUser ? 'user' : 'playlist',
+      id: isShort ? null : (isUser ? uidFromQuery : id),
       url,
       isShortLink: isShort,
     };

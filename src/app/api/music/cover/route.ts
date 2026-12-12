@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchNeteaseCovers, coverLookupOf, resolveTrackCoverCached } from '@/lib/music/sources';
+import { qqCoverUrl } from '@/lib/music/qq-cover';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,7 +20,26 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const raw = (sp.get('ids') || '').trim();
   const sizeRaw = Number(sp.get('size'));
-  const size = [120, 300, 500].includes(sizeRaw) ? sizeRaw : 300;
+  const size = [120, 300, 500, 800].includes(sizeRaw) ? sizeRaw : 300;
+
+  /**
+   * QQ 专辑封面直连：?qqMid=<albumMid>。
+   *
+   * 规则来自拆包学习（见 qq-cover.ts）：只要 albumMid 就能拼出
+   * https://y.qq.com/music/photo_new/T002R{size}x{size}M000{albumMid}.jpg，
+   * 不需要任何上游调用。QQ 只有 300 / 800 两档，120/500 就近取 300 / 800。
+   */
+  const qqMid = (sp.get('qqMid') || '').trim();
+  if (qqMid) {
+    const url = qqCoverUrl(qqMid, size >= 500 ? 800 : 300);
+    return NextResponse.json(
+      url
+        ? { covers: { [qqMid]: url }, missing: [] }
+        : { covers: {}, missing: [qqMid], error: 'albumMid 不合法' },
+      { headers: { 'Cache-Control': 'private, max-age=3600' } }
+    );
+  }
+
   if (!raw) {
     return NextResponse.json({ covers: {}, missing: [] }, { headers: { 'Cache-Control': 'no-store' } });
   }

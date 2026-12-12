@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
+import { parseShareLink } from '@/lib/music/share-link';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -14,8 +15,16 @@ export const dynamic = 'force-dynamic';
  * 实测（2026-10-30）：163cn.tv/xxx → 302 → https://y.music.163.com/m/user?id=<数字>
  * 用户主页的 uid 可直接查「喜欢的音乐」等歌单（/api/user/playlist?uid=）。
  *
- * 请求：GET /api/music/resolve-share?url=<短链>
- * 响应：200 { platform, kind, id } / 400 参数或平台不合法 / 502 上游失败
+ * ★ 2026-12-12 修：**完整链接不该发网络请求**。
+ *   以前这个端点对任何输入都先过 host 白名单再跟跳转，于是：
+ *   1. 用户粘 https://music.163.com/#/user/home?id=xxx（App「我的主页」复制出来的最常见形态）
+ *      会被判成「只支持网易云 / QQ 音乐的分享链接」—— 因为白名单里根本没有 music.163.com；
+ *   2. 就算过了白名单，id 在 hash 里，正则也取不到。
+ *   现在先交给 parseShareLink 本地解析（它已经会拆 hash），能拿到 id 就直接返回，
+ *   只有真正的短链才走「跟随跳转」那条路。
+ *
+ * 请求：GET /api/music/resolve-share?url=<链接或短链>
+ * 响应：200 { platform, kind, id, finalUrl } / 400 参数或平台不合法 / 502 上游失败
  */
 const ALLOWED_HOSTS = [
   '163cn.tv', '163cn.com',
@@ -30,6 +39,22 @@ export async function GET(req: Request) {
   if (!/^https?:\/\//.test(target)) {
     return NextResponse.json({ error: '无效的链接' }, { status: 400 });
   }
+
+  /**
+   * 第一步：完整链接本地解析。
+   * parseShareLink 只认 163.com / 163cn.* / qq.com 系主机，并且会拆 hash，
+   * 所以这里拿到 id 就等于「平台与资源都已确定」，不需要任何网络往返。
+   */
+  const direct = parseShareLink(target);
+  if (direct && direct.id && !direct.isShortLink) {
+    return NextResponse.json({
+      platform: direct.platform,
+      kind: direct.kind,
+      id: direct.id,
+      finalUrl: target,
+    });
+  }
+
   let host = '';
   try {
     host = new URL(target).hostname.toLowerCase();
@@ -59,7 +84,8 @@ export async function GET(req: Request) {
       redirect: 'manual',
       signal: AbortSignal.timeout(10000),
       headers: {
-        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+        'User-Agent':
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
         Accept: '*/*',
       },
     });
@@ -73,30 +99,15 @@ export async function GET(req: Request) {
   }
   if (!finalUrl) finalUrl = current;
 
-  // 从最终 URL 提取平台与 id
-  try {
-    const u = new URL(finalUrl);
-    const h = u.hostname.toLowerCase();
-    const isNetease = /163\.com$/.test(h) || /music\.163\.com$/.test(h);
-    const isQQ = /qq\.com$/.test(h);
-
-    const idQuery = /[?&](?:id|playlist)=(\d+)/.exec(u.search)?.[1] ?? null;
-    const idPath = /\/(?:playlist|user|song|album)\/(\d+)/.exec(u.pathname)?.[1] ?? null;
-    const id = idQuery ?? idPath;
-    if (!id) {
-      return NextResponse.json({ error: '跳转后的链接里解析不出资源 id' }, { status: 502 });
-    }
-
-    if (isNetease) {
-      // /m/user?id= 与 /user?id= 均为用户主页 → 取「喜欢的音乐」等歌单列表
-      const isUser = /\/m\/user/.test(u.pathname) || /\/user/.test(u.pathname) || /[?&]id=/.test(u.search) === false && false;
-      return NextResponse.json({ platform: 'netease', kind: isUser ? 'user' : 'playlist', id, finalUrl });
-    }
-    if (isQQ) {
-      return NextResponse.json({ platform: 'qq', kind: 'playlist', id, finalUrl });
-    }
-    return NextResponse.json({ error: '跳转目标不是网易云 / QQ 音乐页面' }, { status: 502 });
-  } catch {
-    return NextResponse.json({ error: '跳转后的链接解析失败' }, { status: 502 });
+  // 跳转后的地址再跑一次同一套解析（带 hash 的 /m/user?id= 也能认出来）
+  const after = parseShareLink(finalUrl);
+  if (after && after.id) {
+    return NextResponse.json({
+      platform: after.platform,
+      kind: after.kind,
+      id: after.id,
+      finalUrl,
+    });
   }
+  return NextResponse.json({ error: '跳转后的链接里解析不出资源 id' }, { status: 502 });
 }

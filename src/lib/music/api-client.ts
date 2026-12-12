@@ -20,6 +20,7 @@ import type {
   MusicPlaylist,
 } from '@/lib/types';
 import type { AggregateItem } from './aggregate';
+import { neteaseCoverUrl } from './netease-cover';
 import { db } from '@/lib/db';
 import { isBuiltinMusicSourceKey } from './source-registry';
 
@@ -295,11 +296,15 @@ export function coverProxyUrl(url: string | undefined | null): string | undefine
   return '/api/proxy?url=' + encodeURIComponent(url);
 }
 
-/** 网易云封面直连规则（与 server 侧 sources.ts 保持同一公式，前端首屏无需多打一次接口） */
+/**
+ * 网易云封面直连规则（与 server 侧 sources.ts 保持同一公式，前端首屏无需多打一次接口）。
+ *
+ * 算法见 netease-cover.ts：picId XOR magic → MD5 → base64（**保留 == 填充**）。
+ * 早先这里写的是 btoa(picId)（对数字串做 base64），必然 404 —— 那正是
+ * 「官方公式已失效、封面只能现调 song detail」这个错误结论的来源。
+ */
 export function neteaseCoverDirect(picId: string | undefined, size = 300): string | undefined {
-  if (!picId || !/^\d+$/.test(picId)) return undefined;
-  const encoded = btoa(picId);
-  return 'https://p2.music.126.net/' + encoded + '/' + picId + '.jpg?param=' + size + 'y' + size;
+  return neteaseCoverUrl(picId, size) ?? undefined;
 }
 
 /**

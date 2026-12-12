@@ -42,6 +42,31 @@ describe('parseShareLink', () => {
     expect(r!.id).toBe('8659325236');
   });
 
+  it('识别带 hash 的网易云用户主页（App 复制出来的那种）', () => {
+    // 这是用户从「我的主页」复制出来最常见的形态：id 和路径都在 # 后面，
+    // 不拆 hash 就解析失败，界面只报「只支持网易云 / QQ 音乐的分享链接」。
+    const r = parseShareLink('https://music.163.com/#/user/home?id=32953014');
+    expect(r).not.toBeNull();
+    expect(r!.platform).toBe('netease');
+    expect(r!.kind).toBe('user');
+    expect(r!.id).toBe('32953014');
+  });
+
+  it('识别带 hash 的网易云歌单', () => {
+    const r = parseShareLink('https://music.163.com/#/playlist?id=24381616');
+    expect(r).not.toBeNull();
+    expect(r!.kind).toBe('playlist');
+    expect(r!.id).toBe('24381616');
+  });
+
+  it('识别 QQ 个人主页（参数名是 uid 不是 id）', () => {
+    const r = parseShareLink('https://y.qq.com/n/ryqq/profile?uid=120855094');
+    expect(r).not.toBeNull();
+    expect(r!.platform).toBe('qq');
+    expect(r!.kind).toBe('user');
+    expect(r!.id).toBe('120855094');
+  });
+
   it('非音乐链接返回 null', () => {
     expect(parseShareLink('https://www.baidu.com/s?wd=abc')).toBeNull();
   });

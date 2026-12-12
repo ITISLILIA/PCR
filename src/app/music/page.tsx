@@ -1180,9 +1180,37 @@ function PlaylistPanel({
   const [newName, setNewName] = useState('');
   const [shareUrl, setShareUrl] = useState('');
   const [importing, setImporting] = useState(false);
+  /**
+   * 用户主页链接解析出的「该用户全部歌单」。
+   *
+   * 以前这里只取 playlists[0] 就导入，等于替用户拍板选歌单；而他往往想要的是
+   * 「我收藏的那个」而不是第一个。现在把整份列表摊开让他点。
+   */
+  const [userPick, setUserPick] = useState<{
+    name: string;
+    platform: string;
+    list: { id: string; name: string; trackCount: number; cover?: string; creator?: string }[];
+  } | null>(null);
   const { toast } = useToast();
 
   // 从分享链接导入歌单：解析链接 → detail 拉曲目 → 建本地歌单
+  /** 真正把某个歌单的曲目落到本地（分享链接与「用户歌单」选择器共用） */
+  const importPlaylistById = async (playlistId: string, platform: string, hintName?: string) => {
+    const res = await musicApi.detail({ type: 'playlist', id: playlistId, source: platform });
+    const tracks = res.playlistTracks ?? [];
+    const plName = res.playlist?.name || hintName || '导入的歌单';
+    if (tracks.length === 0) {
+      toast('歌单里没有可导入的曲目', 'info');
+      return false;
+    }
+    await createMusicPlaylist(plName, { tracks });
+    setShareUrl('');
+    setUserPick(null);
+    await onChanged();
+    toast('已导入「' + plName + '」' + tracks.length + ' 首', 'success');
+    return true;
+  };
+
   const importFromLink = async () => {
     const parsed = parseShareLink(shareUrl);
     if (!parsed) {
@@ -1192,6 +1220,14 @@ function PlaylistPanel({
     setImporting(true);
     try {
       let playlistId = parsed.id;
+      /**
+       * kind 必须**一开始**就取自 parsed.kind。
+       * 只在「短链 / 无 id」分支里赋值的话，完整用户主页链接（parseShareLink 已经
+       * 认得出 kind='user'、id 也有）会走进 else 分支，kind 恒为 undefined，
+       * 于是跳过「列出该用户全部歌单」，直接把 uid 当歌单 id 去取详情 ——
+       * 用户看到的是导入了一个名叫「A Sky Full Of Stars」的莫名歌单。
+       */
+      let kind: string | undefined = parsed.kind;
       // 短链（163cn.tv 等）：服务端跟随跳转拿真实 id（用户主页 / 歌单均支持）
       if (parsed.isShortLink || !playlistId) {
         const rr = await fetch('/api/music/resolve-share?url=' + encodeURIComponent(parsed.url));
@@ -1201,32 +1237,51 @@ function PlaylistPanel({
           return;
         }
         playlistId = rd.id as string;
-        // 用户主页：拿「喜欢的音乐」等歌单列表，取第一个（该用户的主歌单）
-        if (rd.kind === 'user' && rd.platform === 'netease') {
-          // 必须走服务端接口：浏览器直连 music.163.com 是跨域且缺 Referer 会被拒，
-          // 返回空列表 -> 误报「该用户暂无可导入的歌单」。
-          const up = await fetch(
-            '/api/music/user-playlists?uid=' + encodeURIComponent(playlistId)
-          ).then((r) => r.json()).catch(() => null);
-          const first = up?.playlists?.[0];
-          if (!first?.id) {
-            toast(up?.error || '该用户暂无可导入的歌单', 'info');
-            return;
-          }
-          playlistId = String(first.id);
-        }
+        kind = rd.kind as string | undefined;
       }
-      const res = await musicApi.detail({ type: 'playlist', id: playlistId, source: parsed.platform });
-      const tracks = res.playlistTracks ?? [];
-      const plName = res.playlist?.name || '导入的歌单';
-      if (tracks.length === 0) {
-        toast('歌单里没有可导入的曲目', 'info');
+
+      /**
+       * 用户主页：把该用户**全部**歌单摊开让他选。
+       *
+       * 必须走服务端接口：浏览器直连 music.163.com 是跨域且缺 Referer 会被拒，
+       * 返回空列表 -> 误报「该用户暂无可导入的歌单」。
+       *
+       * QQ 音乐的用户歌单要登录（GetPlaylistByUin 回 code:10006），
+       * 公开接口 fcg_user_created_diss 现在恒返回空，所以这里只对网易云展开。
+       */
+      if (kind === 'user' && parsed.platform === 'qq') {
+        // QQ 的用户歌单要登录才拿得到（GetPlaylistByUin 回 code:10006），
+        // 公开接口 fcg_user_created_diss 现在恒返回空 —— 与其静默导入一个
+        // 同名歌单，不如把原因说清楚。
+        toast('QQ 音乐的用户歌单需要登录才能读取，请改用「歌单链接」导入，或换成网易云主页链接', 'info');
         return;
       }
-      await createMusicPlaylist(plName, { tracks });
-      setShareUrl('');
-      await onChanged();
-      toast('已导入「' + plName + '」' + tracks.length + ' 首', 'success');
+
+      if (kind === 'user' && parsed.platform === 'netease') {
+        const up = await fetch(
+          '/api/music/user-playlists?uid=' + encodeURIComponent(playlistId)
+        ).then((r) => r.json()).catch(() => null);
+        const list = (up?.playlists ?? []) as {
+          id: string;
+          name: string;
+          trackCount: number;
+          cover?: string;
+          creator?: string;
+        }[];
+        if (list.length === 0) {
+          toast(up?.error || '该用户暂无可导入的歌单', 'info');
+          return;
+        }
+        // 只有一个歌单就直接导入，多个才弹选择器（少一步点击）
+        if (list.length === 1) {
+          await importPlaylistById(String(list[0].id), parsed.platform, list[0].name);
+          return;
+        }
+        setUserPick({ name: list[0].creator || playlistId, platform: parsed.platform, list });
+        return;
+      }
+
+      await importPlaylistById(playlistId, parsed.platform);
     } catch {
       toast('导入失败，请检查链接', 'error');
     } finally {
@@ -1286,10 +1341,61 @@ function PlaylistPanel({
     </div>
   );
 
+  /**
+   * 「用户歌单」选择器：粘贴某人的主页链接后，把他全部歌单摊开让用户自己挑。
+   * 封面直接用歌单的 coverImgUrl（网易云列表接口自带），不额外查一次。
+   */
+  const userPickRow = userPick ? (
+    <div className="rounded-md border border-line bg-chip/40 p-2 space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-muted truncate">
+          {userPick.name} 的歌单（{userPick.list.length}）
+        </span>
+        <button
+          type="button"
+          className="btn-ghost btn-sm shrink-0"
+          onClick={() => setUserPick(null)}
+          data-tv-focusable
+        >
+          取消
+        </button>
+      </div>
+      <div className="max-h-56 overflow-y-auto space-y-1">
+        {userPick.list.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            data-tv-focusable
+            disabled={importing}
+            className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left hover:bg-chip disabled:opacity-60"
+            onClick={() => {
+              setImporting(true);
+              void importPlaylistById(p.id, userPick.platform, p.name).finally(() =>
+                setImporting(false)
+              );
+            }}
+          >
+            <span className="relative h-8 w-8 shrink-0 overflow-hidden rounded bg-chip">
+              {p.cover ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={coverProxyUrl(p.cover)} alt="" className="h-full w-full object-cover" loading="lazy" />
+              ) : null}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs text-content">{p.name}</span>
+              <span className="block text-[11px] text-faint">{p.trackCount} 首</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  ) : null;
+
   const actionRows = (
     <div className="space-y-2">
       {createRow}
       {importRow}
+      {userPickRow}
       {onAddCurrent && currentTrackName && (
         <button type="button" data-tv-focusable className="btn-ghost btn-sm w-full" onClick={onAddCurrent}>
           <PlusCircleIcon className="w-3.5 h-3.5" /> 把当前正在听的「{currentTrackName}」加入第一个歌单

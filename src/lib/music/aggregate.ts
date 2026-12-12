@@ -12,6 +12,7 @@
  */
 
 import type { MusicTrack } from '@/lib/types';
+import { neteaseCoverUrl } from './netease-cover';
 
 /** 单个音源里的一个可播候选 */
 export interface AggregateSource {
@@ -103,15 +104,10 @@ function trackBrOf(track: MusicTrack): number {
   return 128;
 }
 
-/** 从 track 提取封面（网易云 picId 可在前端直算） */
+/** 从 track 提取封面（网易云 picId 可在前端直算，见 netease-cover.ts 的算法与实测记录） */
 function trackCoverOf(track: MusicTrack): string | undefined {
-  if (track.source === 'netease' && track.picId && /^\d+$/.test(track.picId)) {
-    try {
-      const encoded = btoa(track.picId);
-      return 'https://p2.music.126.net/' + encoded + '/' + track.picId + '.jpg?param=300y300';
-    } catch {
-      return undefined;
-    }
+  if (track.source === 'netease' && track.picId) {
+    return neteaseCoverUrl(track.picId, 300) ?? undefined;
   }
   // kuwo 的 picId 本身就是完整封面 URL
   if (track.source === 'kuwo' && track.picId && /^https?:\/\//.test(track.picId)) return track.picId;
