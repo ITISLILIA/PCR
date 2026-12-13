@@ -270,6 +270,17 @@ declare global {
 export function isTvEnv(win: Window = window): boolean {
   try {
     if (win.__SHELL_PLATFORM__ === 'androidtv') return true;
+    /**
+     * 「电视端专用界面」开关的持久化标记（layout.tsx 在首屏脚本里写入，
+     * 同时还会落 sessionStorage，所以 URL 丢掉 ?tv=1 之后它依然是 true）。
+     *
+     * 必须认它：TvFocusRoot 用 isTvEnv() 决定要不要装焦点层，而 layout.tsx 只凭
+     * __PCR_TV_UI__ 就给 html 加 tv-mode。两边判据不一致时会出现「半个电视模式」——
+     * 实测 2026-12-13：手机端开过电视界面后刷新到 /music（没有 ?tv=1），
+     * tv-mode 在、字号已放大到 18px，但 #libretv-tv-focus-style 没注入，
+     * 于是既没有焦点环、方向键也不导航，整页看起来像电视版却完全没法遥控操作。
+     */
+    if ((win as unknown as { __PCR_TV_UI__?: boolean }).__PCR_TV_UI__ === true) return true;
     const search = win.location?.search ?? '';
     if (/[?&]tv=1(&|$)/.test(search)) return true;
     const ua = (win.navigator?.userAgent ?? '').toLowerCase();

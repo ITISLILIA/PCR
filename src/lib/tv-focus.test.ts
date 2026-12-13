@@ -7,6 +7,7 @@ import {
   createBackRouter,
   formatSeekHint,
   getBackRouter,
+  isTvEnv,
   mapPlaybackKey,
   navigationScore,
   pickNextByGeometry,
@@ -348,5 +349,42 @@ describe('TV 焦点乱飘回归', () => {
     const sameRow = rect(240, 60, 200, 200); // 中心偏 60 < 100
     const below = rect(0, 320, 200, 200); // 正下方（right 方向被排除）
     expect(pickNextByGeometry(from, [from, sameRow, below], 'right', { fromIndex: 0 })).toBe(1);
+  });
+});
+
+describe('TV 环境判定 isTvEnv', () => {
+  /** 只造 isTvEnv 会读到的三个字段，避免在 node 环境里真去碰 window */
+  const fakeWin = (patch: Record<string, unknown> = {}) =>
+    ({
+      __SHELL_PLATFORM__: undefined,
+      location: { search: '' },
+      navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 15; PGBM10) AppleWebKit/537.36' },
+      ...patch,
+    }) as unknown as Window;
+
+  it('壳上报 androidtv 时判为电视环境', () => {
+    expect(isTvEnv(fakeWin({ __SHELL_PLATFORM__: 'androidtv' }))).toBe(true);
+  });
+
+  it('URL 带 ?tv=1 时判为电视环境', () => {
+    expect(isTvEnv(fakeWin({ location: { search: '?tv=1' } }))).toBe(true);
+  });
+
+  it('电视 UA 也能识别', () => {
+    expect(
+      isTvEnv(fakeWin({ navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 9; BRAVIA 4K GB)' } }))
+    ).toBe(true);
+  });
+
+  it('__PCR_TV_UI__ 持久化标记也算电视环境（URL 丢了 ?tv=1 之后仍要装焦点层）', () => {
+    // 实测 2026-12-13：手机端开过「电视端专用界面」，刷新到 /music（没有 ?tv=1）后
+    // tv-mode 在、字号已放大到 18px，但 #libretv-tv-focus-style 没注入，
+    // 于是既没有焦点环、方向键也不导航 —— 看起来像电视版却完全没法遥控操作。
+    // 根因是 layout.tsx 只凭 __PCR_TV_UI__ 加样式，而这里只认 platform/?tv=1/UA。
+    expect(isTvEnv(fakeWin({ __PCR_TV_UI__: true }))).toBe(true);
+  });
+
+  it('普通手机 UA、无 ?tv=1、无标记时不是电视环境', () => {
+    expect(isTvEnv(fakeWin({ location: { search: '?foo=1' }, __PCR_TV_UI__: false }))).toBe(false);
   });
 });
