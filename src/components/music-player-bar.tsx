@@ -1106,13 +1106,24 @@ export function MusicPlayerBar() {
       shellMediaPause();
       return;
     }
-    if (playing) shellMediaPlay(useMusicPlayer.getState().src ?? '', {
+    /**
+     * wanting=true 就直接下发播放，**不要再判 playing**。
+     *
+     * 这里原来是 if (playing) play else pause：用户点暂停后 wanting 与 playing
+     * 同时为 false，再点播放只把 wanting 置回 true、playing 仍是 false，
+     * 于是又走进 else 发了一次 media-pause —— 表现就是「暂停之后再也播不起来」。
+     * 以前能播，是靠壳内 <audio> 的 onPlaying 回声把 playing 打回 true 兜住的；
+     * 那个回声现在被 nativeMedia 挡住了（它本来就不该改壳内状态），隐患才露出来。
+     *
+     * 播放态的唯一真相来源是原生回传的 media-state：用户想播就告诉原生播，
+     * 真实状态由它回传，UI 不再自己推演。
+     */
+    shellMediaPlay(useMusicPlayer.getState().src ?? '', {
       title: track?.name ?? '',
       artist: track?.artist.join(' / '),
       duration: duration || track?.duration,
       id: track?.id,
     });
-    else shellMediaPause();
     // 只在意图/播放状态翻转时同步，进度更新不重复下发
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, wanting, nativeMedia]);
