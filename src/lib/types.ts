@@ -319,6 +319,14 @@ export interface MusicArtist {
   picUrl?: string;
   albumSize?: number;
   source: string;
+  /** 别名（网易云 artist.alias，如 周杰伦 → ['Jay Chou','周董']） */
+  alias?: string[];
+  /** 歌手简介（artist.briefDesc，歌手页展示用） */
+  briefDesc?: string;
+  /** 单曲数（artist.musicSize） */
+  musicSize?: number;
+  /** 粉丝数（artist.fansCount，可能缺失） */
+  fansCount?: number;
 }
 
 /** 歌词：原文 + 翻译 + 罗马音（后两者可能缺失） */
@@ -390,6 +398,11 @@ export interface MusicDetailResponse {
   playlist?: MusicPlaylist;
   playlistTracks?: MusicTrack[];
   artist?: MusicArtist;
+  /**
+   * 歌手页的专辑列表（只有 type='artist' 会带）。
+   * 以前点歌手只能拿到 50 首热歌，看不到 TA 发过哪些专辑。
+   */
+  albums?: MusicAlbum[];
   error?: string;
 }
 

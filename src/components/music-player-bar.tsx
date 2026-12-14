@@ -1190,8 +1190,14 @@ export function MusicPlayerBar() {
          * 壳内播放状态唯一可信来源是原生回传的 media-state，这里直接忽略。
          */
         onPause={() => { if (!nativeMedia) useMusicPlayer.setState({ playing: false }); }}
-        onWaiting={() => useMusicPlayer.setState({ buffering: true })}
-        onPlaying={() => useMusicPlayer.setState({ buffering: false, playing: true })}
+        /**
+         * 同 onPlay / onPause：壳内这两个事件也只是 ExoPlayer 的回声。
+         * onPlaying 尤其危险 —— 它会把 playing 打回 true，用户暂停后
+         * 「playing 翻转」又触发一轮同步：虽然 wanting 分支会压住原生，
+         * 但 UI 会闪一下播放态，还白白多一次 pause/play 来回。
+         */
+        onWaiting={() => { if (!nativeMedia) useMusicPlayer.setState({ buffering: true }); }}
+        onPlaying={() => { if (!nativeMedia) useMusicPlayer.setState({ buffering: false, playing: true }); }}
         onLoadStart={() => {
           // 新直链（换曲 / 重连锁）开始加载：播放头先归零，避免拿上一首的进度去续播
           if (nativeMedia) return;

@@ -326,6 +326,27 @@ export interface NcmSearchResult {
   error?: string;
 }
 
+/**
+ * 上游专辑发行时间是毫秒时间戳（数字）或已格式化字符串，统一成 YYYY-MM-DD。
+ * 解析不出就返回 undefined（前端不显示年份，而不是显示 "Invalid Date"）。
+ */
+function ymdOf(v: number | string | null | undefined): string | undefined {
+  if (v == null || v === '') return undefined;
+  const ms = typeof v === 'number' ? v : Number(v);
+  if (!Number.isFinite(ms) || ms <= 0) {
+    // 上游偶尔直接给 "2019-11-01" 这种串
+    const s = String(v).trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : undefined;
+  }
+  // 秒级时间戳（部分接口）先放大到毫秒
+  const msAbs = ms < 1e12 ? ms * 1000 : ms;
+  const d = new Date(msAbs);
+  if (Number.isNaN(d.getTime())) return undefined;
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return d.getFullYear() + '-' + m + '-' + day;
+}
+
 function albumArtistOf(v: unknown): string[] {
   if (Array.isArray(v)) {
     return v
@@ -938,27 +959,80 @@ export async function fetchMusicDetailResponse(params: {
     }
   }
 
-  // 歌手详情：NCM /artist/detail
+  /**
+   * 歌手详情：/artist/detail + /artist/songs（热门 50 首）+ /artist/album（专辑）。
+   *
+   * 以前这里只取 detail + songs，前端拿到 50 首热歌就直接开播、没有歌手页，
+   * 用户反馈「点进歌手看不到 TA 的歌和专辑」。现在把专辑一起带回去，
+   * 前端渲染成网易云那样的歌手页：头像 + 简介 + 热门歌曲 / 专辑 两个 tab。
+   */
   if (type === 'artist') {
     try {
-      const [data, songsData] = await Promise.all([
+      const [data, songsData, albumData] = await Promise.all([
         ncmGet<{
-          data?: { artist?: { id?: number | string; name?: string; picUrl?: string; img1v1Url?: string; cover?: string; alias?: unknown[]; trans?: string; albumSize?: number; fansSize?: number } };
+          data?: {
+            artist?: {
+              id?: number | string;
+              name?: string;
+              picUrl?: string;
+              img1v1Url?: string;
+              cover?: string;
+              alias?: unknown[];
+              trans?: string;
+              albumSize?: number;
+              musicSize?: number;
+              fansCount?: number;
+              briefDesc?: string;
+            };
+          };
         }>('/artist/detail', { id }),
         ncmGet<{ songs?: unknown[] }>('/artist/songs', { id, limit: 50 }),
+        // 专辑拿不到不算致命：热门歌曲仍然要能播
+        ncmGet<{
+          hotAlbums?: {
+            id?: number | string;
+            name?: string;
+            picUrl?: string;
+            size?: number;
+            publishTime?: number | string;
+          }[];
+        }>('/artist/album', { id, limit: 50 }).catch(() => ({ hotAlbums: [] as never[] })),
       ]);
       const a = data?.data?.artist;
       if (!a || !a.id) throw new Error('歌手数据格式异常');
+      const alias = Array.isArray(a.alias)
+        ? a.alias.map((x) => String(x ?? '').trim()).filter(Boolean)
+        : [];
       const artist: MusicArtist = {
         id: String(a.id),
         name: a.name || '歌手',
         picUrl: a.picUrl || a.img1v1Url || a.cover,
         albumSize: a.albumSize,
         source: 'netease',
+        alias: alias.length ? alias : undefined,
+        briefDesc: a.briefDesc?.trim() || undefined,
+        musicSize: typeof a.musicSize === 'number' ? a.musicSize : undefined,
+        fansCount: typeof a.fansCount === 'number' ? a.fansCount : undefined,
       };
       // 热门歌曲：/artist/songs 归一化后放进 playlistTracks（前端统一读它展示并播放）
       const tracks = tracksFrom(Array.isArray(songsData?.songs) ? songsData.songs : [], 'netease');
-      const value: MusicDetailResponse = { artist, playlistTracks: tracks };
+      const rawAlbums = Array.isArray(albumData?.hotAlbums) ? albumData.hotAlbums : [];
+      const albums: MusicAlbum[] = rawAlbums
+        .map((raw): MusicAlbum | null => {
+          if (raw?.id == null) return null;
+          return {
+            id: String(raw.id),
+            name: raw.name || '专辑',
+            // 专辑的艺人就是当前歌手，上游 hotAlbums 不带 artist 字段
+            artist: a.name ? [a.name] : [],
+            picUrl: raw.picUrl,
+            publishTime: ymdOf(raw.publishTime),
+            trackCount: typeof raw.size === 'number' ? raw.size : undefined,
+            source: 'netease',
+          };
+        })
+        .filter((x): x is MusicAlbum => x !== null);
+      const value: MusicDetailResponse = { artist, playlistTracks: tracks, albums };
       cacheSet(miscCache, cacheKey, value, DETAIL_CACHE_TTL_MS);
       return value;
     } catch {

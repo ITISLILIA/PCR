@@ -21,6 +21,7 @@ import { FloatingLyric } from '@/components/floating-lyric';
 import { MusicErrorBoundary } from '@/components/music-error-boundary';
 
 import { MusicTrackRow, rowCover } from '@/components/music-track-row';
+import { MusicArtistPage } from '@/components/music-artist-page';
 import { RecommendPlaylists } from '@/components/music-recommend-playlists';
 import { PartyPanel } from '@/components/party-panel';
 import { useMusicPlayer } from '@/lib/music/player-store';
@@ -54,7 +55,15 @@ import {
   type MusicHistoryEntry,
   type MusicPlaylistEntry,
 } from '@/lib/db';
-import type { MusicAlbum, MusicArtist, MusicChart, MusicPlaylist, MusicSearchType, MusicTrack } from '@/lib/types';
+import type {
+  MusicAlbum,
+  MusicArtist,
+  MusicChart,
+  MusicDetailResponse,
+  MusicPlaylist,
+  MusicSearchType,
+  MusicTrack,
+} from '@/lib/types';
 import { parseShareLink } from '@/lib/music/share-link';
 import { PlayIcon, PlusCircleIcon, SearchIcon, TrashIcon } from '@/components/music-icons';
 import './music-stage.css';
@@ -191,6 +200,21 @@ function MusicPageContent() {
 
   const abortRef = useRef<AbortController | null>(null);
   const currentTrack = useMusicPlayer((s) => s.track);
+  const playingNow = useMusicPlayer((s) => s.playing);
+
+  /**
+   * 歌手页：点歌手卡片后整块替换搜索区（对齐网易云的歌手主页）。
+   *
+   * 以前这里是把 /artist/songs 的 50 首热歌直接塞进搜索结果并立刻开播，
+   * 用户既看不到歌手是谁、简介，也拿不到 TA 的专辑 —— 反馈就是
+   * 「点进歌手没法查看歌手的歌曲、专辑」。现在留一个独立视图：
+   * 热门歌曲 + 专辑两个 tab，专辑点进去走已有的专辑详情。
+   */
+  const [artistView, setArtistView] = useState<{
+    artist: MusicArtist;
+    tracks: MusicTrack[];
+    albums: MusicAlbum[];
+  } | null>(null);
 
   // 沉浸页齿轮面板切换音源后，store 变化立即同步到搜索/榜单状态；
   // 若已有搜索词则重新搜索（下一次取链自然用新音源），无需重启页面。
@@ -333,6 +357,8 @@ function MusicPageContent() {
     setLoading(true);
     setError(null);
     setSearched(true);
+    // 重新搜索时退出歌手页，否则结果永远被歌手页挡着
+    setArtistView(null);
     // 歌单 / 歌手 / 专辑：走自建 NCM（唯一稳定支持四类搜索的通道）
     if (st !== 'song') {
       setTypeAlbums([]); setTypeArtists([]); setTypePlaylists([]);
@@ -571,6 +597,34 @@ function MusicPageContent() {
   const openMusicEntity = useCallback(async (type: 'playlist' | 'artist' | 'album', id: string, name: string) => {
     setLoading(true);
     setError(null);
+
+    /**
+     * 歌手：进独立歌手页，**不抢占搜索结果、也不自动开播**。
+     * 之前是复用「搜索结果」当歌单展示并立刻 play 第一首，
+     * 用户既看不到歌手信息，也没机会先挑歌。
+     */
+    if (type === 'artist') {
+      try {
+        const res = await musicApi.detail({ type: 'artist', id, source: 'netease' });
+        if (!res.artist) {
+          setError('加载「' + name + '」失败，请稍后重试');
+          return;
+        }
+        setArtistView({
+          artist: res.artist,
+          tracks: res.playlistTracks || [],
+          albums: res.albums || [],
+        });
+      } catch {
+        setError('加载「' + name + '」失败，请稍后重试');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    // 歌单 / 专辑：退出歌手页，把曲目铺进搜索结果区
+    setArtistView(null);
     setTypeAlbums([]);
     setTypeArtists([]);
     setTypePlaylists([]);
@@ -831,7 +885,28 @@ function MusicPageContent() {
           )}
 
           <section className="min-w-0">
-            {tab === 'search' && (
+            {/*
+              歌手页整块替换搜索区（对齐网易云歌手主页）：
+              热门歌曲 / 专辑 两个 tab，专辑点进去走已有的专辑详情。
+            */}
+            {artistView && (
+              <MusicArtistPage
+                artist={artistView.artist}
+                tracks={artistView.tracks}
+                albums={artistView.albums}
+                currentTrackId={currentTrack?.id}
+                playing={playingNow}
+                isTv={isTv}
+                onBack={() => setArtistView(null)}
+                onPlayTrack={(t) => actions.playTrack(t, artistView.tracks)}
+                onPlayAll={() => {
+                  const list = artistView.tracks;
+                  if (list.length > 0) actions.playTrack(list[0], list);
+                }}
+                onOpenAlbum={(id, name) => void openMusicEntity('album', id, name)}
+              />
+            )}
+            {!artistView && tab === 'search' && (
               <>
                 {/* 搜索类型切换：歌曲 / 歌单 / 歌手 / 专辑（非歌曲走自建网易云稳定通道） */}
                 <div className="flex items-center gap-1 mb-2 overflow-x-auto scrollbar-thin" role="tablist" aria-label="搜索类型">
