@@ -35,7 +35,16 @@ export type ShellMessageType =
   /** 仅桌面壳：界面缩放，payload = { action: 'in' | 'out' | 'reset' } */
   | 'ui-zoom'
   /** 仅 TV 壳：直接打开壳设置菜单（音量/分辨率/扫码配对等原生项） */
-  | 'open-settings';
+  | 'open-settings'
+  /**
+   * web 热更新（不重装 APK 换前端）。
+   * 壳侧实现：desktop-mobile/android/nodejs/.../HotUpdater.java，
+   * 协议分发在 bridge/ShellProtocol.java 的 hot-update-* 分支。
+   */
+  | 'hot-update-info'
+  | 'hot-update-check'
+  | 'hot-update-apply'
+  | 'hot-update-rollback';
 
 export type ShellInboundType = 'shell-response' | 'media-state' | 'tv-back' | 'app-visibility';
 

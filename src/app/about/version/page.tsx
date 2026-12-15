@@ -5,6 +5,7 @@ import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
 
 import { CLIENT_VERSION, DOWNLOAD_SITE, GITHUB_URL, compareVersion } from '@/lib/client-version';
+import { isShell, requestShell } from '@/lib/shell-bridge';
 
 /** 更新公告：有新版本时这里加一条。checkedAt 是该版本发布日期。 */
 const RELEASES: { version: string; date: string; notes: string[]; downloadUrl?: string }[] = [
@@ -33,6 +34,113 @@ const RELEASES: { version: string; date: string; notes: string[]; downloadUrl?: 
     downloadUrl: DOWNLOAD_SITE,
   },
 ];
+
+interface HotCheckResult {
+  hasUpdate: boolean;
+  webVersion: string;
+  localVersion: string;
+  size?: number;
+  notes?: string;
+  manifest: Record<string, unknown>;
+}
+
+/**
+ * web 热更新卡片（只在原生壳内出现）。
+ *
+ * 原理：Java 壳几乎不动，业务全在 assets/node-server.tar 里；壳启动时优先跑
+ * filesDir/node-server-hot（热更新目录），没有就回退内嵌基线。所以这里做的是
+ * 「下载新的 web 包 → 校验 sha256 → 解压替换」，装好的 App 不用重装。
+ */
+function HotUpdateCard() {
+  const [shell, setShell] = useState(false);
+  const [info, setInfo] = useState<{ localVersion: string; appVersion: string } | null>(null);
+  const [result, setResult] = useState<HotCheckResult | null>(null);
+  const [busy, setBusy] = useState<'check' | 'apply' | null>(null);
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    const inShell = isShell();
+    setShell(inShell);
+    if (!inShell) return;
+    void requestShell<{ localVersion: string; appVersion: string }>('hot-update-info', {}, 6000)
+      .then(setInfo)
+      .catch(() => {});
+  }, []);
+
+  if (!shell) return null;
+
+  const doCheck = async () => {
+    setBusy('check');
+    setMsg('');
+    try {
+      const r = await requestShell<HotCheckResult>('hot-update-check', {}, 20000);
+      setResult(r);
+      setInfo((v) => (v ? { ...v, localVersion: r.localVersion } : v));
+      if (!r.hasUpdate) setMsg('已是最新版本');
+    } catch (e) {
+      setMsg('检查失败：' + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const doApply = async () => {
+    if (!result?.manifest) return;
+    setBusy('apply');
+    setMsg('正在下载并校验，约 28MB，请保持网络…');
+    try {
+      const r = await requestShell<{ version?: string; message?: string }>(
+        'hot-update-apply',
+        { manifest: result.manifest },
+        300000
+      );
+      setMsg(r?.message || '更新完成');
+      setInfo((v) => (v ? { ...v, localVersion: r?.version || v.localVersion } : v));
+      setResult(null);
+    } catch (e) {
+      setMsg('更新失败：' + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-line bg-chip/30 p-4">
+      <h2 className="text-base font-semibold text-content mb-2">热更新</h2>
+      <p className="text-xs text-muted mb-3">
+        前端可以单独更新，不需要重新安装安装包。当前 web 版本
+        <span className="mx-1 font-mono text-content">{info?.localVersion || '内置版本'}</span>
+        {info?.appVersion && <span className="text-faint">（安装包 {info.appVersion}）</span>}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-tv-focusable
+          className="btn-ghost btn-sm"
+          onClick={() => void doCheck()}
+          disabled={busy !== null}
+        >
+          {busy === 'check' ? '检查中…' : '检查更新'}
+        </button>
+        {result?.hasUpdate && (
+          <button
+            type="button"
+            data-tv-focusable
+            className="btn-primary btn-sm"
+            onClick={() => void doApply()}
+            disabled={busy !== null}
+          >
+            {busy === 'apply' ? '更新中…' : '更新到 ' + result.webVersion}
+          </button>
+        )}
+      </div>
+      {msg && <p className="mt-2 text-xs text-accent">{msg}</p>}
+      {result?.hasUpdate && result.size ? (
+        <p className="mt-1 text-xs text-faint">需要下载 {(result.size / 1048576).toFixed(1)} MB，完成后重启 App 生效。</p>
+      ) : null}
+    </section>
+  );
+}
 
 export default function VersionPage() {
   const [updateAvailable, setUpdateAvailable] = useState<null | { version: string; downloadUrl: string }>(null);
@@ -95,6 +203,8 @@ export default function VersionPage() {
             </a>
           </section>
         )}
+
+        <HotUpdateCard />
 
         <section>
           <h2 className="text-base font-semibold text-content mb-3">更新日志</h2>
