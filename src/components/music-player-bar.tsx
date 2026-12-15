@@ -1133,6 +1133,13 @@ export function MusicPlayerBar() {
     shellMediaPlay(useMusicPlayer.getState().src ?? '', {
       title: track?.name ?? '',
       artist: track?.artist.join(' / '),
+      album: track?.album,
+      /**
+       * 封面必须一起下发：原生拿不到 artwork 就完全不会去下载，
+       * 系统「正在播放」/原子随身听/锁屏的 artwork 永远是 null（只剩歌名）。
+       * coverRef 里是已经解析好的 /api/proxy 地址，原生 ArtFetcher 会转成回环地址去取。
+       */
+      artwork: coverRef.current ?? undefined,
       duration: duration || track?.duration,
       id: track?.id,
     });
