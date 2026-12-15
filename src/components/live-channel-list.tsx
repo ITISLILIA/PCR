@@ -831,6 +831,15 @@ const ChannelRow = memo(function ChannelRow({
                 {quality}
               </span>
             )}
+            {/* 点进频道时才测一次；有结果就在行内显示延迟，方便判断「快不快」 */}
+            {probe?.ok && probe.ms != null && (
+              <span
+                className="shrink-0 text-[10px] tabular-nums text-faint"
+                title="测活延迟（点进该频道时自动探测）"
+              >
+                {probe.ms}ms
+              </span>
+            )}
             {cctvStatus === 'geo' && (
               <span
                 className="shrink-0 rounded-full bg-chip px-1.5 text-[10px] text-faint border border-line"

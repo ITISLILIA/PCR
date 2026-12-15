@@ -214,6 +214,54 @@ function LiveContent() {
         epg: c.epg,
         sourceUrl: c.sourceUrl,
       });
+      /**
+       * ★ 懒测活（2026-12-16）：默认不预先探测。
+       *
+       * 1501 个频道全量测活要跑很久，而用户通常只看其中几个；所以只在
+       * **真正点进这个频道**时探一次，结果写回 liveProbeResults ——
+       * 频道列表随之显示它的可用性/延迟（已有徽标逻辑会自动用上）。
+       * 已有结果就不再重复探测（TTL 由 store 侧统一判断）。
+       */
+      if (!useAppStore.getState().liveProbeResults[c.url]) {
+        void (async () => {
+          try {
+            const res = await fetch('/api/live/probe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ urls: [c.url] }),
+            });
+            if (!res.ok) return;
+            const data = (await res.json()) as {
+              results?: {
+                url: string;
+                ok: boolean;
+                ms?: number;
+                level?: 'segment' | 'manifest' | 'head';
+                error?: string;
+                codec?: string;
+                timedOut?: boolean;
+                kbps?: number;
+              }[];
+            };
+            const hit = (data.results || []).find((x) => x.url === c.url);
+            if (!hit) return;
+            useAppStore.getState().setLiveProbeResults({
+              [c.url]: {
+                ok: hit.ok,
+                ms: hit.ms,
+                level: hit.level,
+                error: hit.error,
+                codec: hit.codec,
+                timedOut: hit.timedOut,
+                kbps: hit.kbps,
+                timestamp: Date.now(),
+              },
+            });
+          } catch {
+            /* 探测失败不影响播放 */
+          }
+        })();
+      }
     },
     [router]
   );

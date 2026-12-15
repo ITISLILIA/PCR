@@ -193,6 +193,8 @@ export function PlayerShell({
   // 平台集的真实 <video>：iframe 里播，这里静默解析同一份地址只为拿时长（见下方 noteIframeDuration）。
   // 无画面、无声音、不自动播放，放 onPlayerApi 是为了让 watch 页的进度/跳过片尾逻辑照常工作。
   const iframeVideoRef = useRef<HTMLVideoElement | null>(null);
+  /** iframe 平台集的容器：TV 上必须拿到焦点，遥控器按键才会进到官方播放器里 */
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const iframeDetachRef = useRef<(() => void) | null>(null);
   // 探测到的真实媒体地址（m3u8/blob）；有它就说明我们能自己播，可接管 iframe
   const iframeMediaUrlRef = useRef<string | null>(null);
@@ -233,6 +235,40 @@ export function PlayerShell({
 
   // 与 watch 页一致：客户端判断，SSR 上先按非 TV 渲染，挂载后再补上遥控按钮
   useEffect(() => setIsTv(isTvEnv()), []);
+
+  /**
+   * ★ TV：iframe 平台集必须自动抢焦点（2026-12-16 遥控适配）。
+   *
+   * 现在 PCR 有两条播放路径：
+   *   1) 直链 / HLS —— Artplayer + <video>，按键由我们自己处理，遥控全可控；
+   *   2) 平台集 —— iframe 里跑对方官方播放器。
+   * 第 2 条的关键约束：**iframe 只认自己的键盘事件**，外层页面既拿不到也转发不了。
+   * 所以进到 iframe 模式后必须把焦点交给它，否则方向键/OK 全被 TvFocusRoot 的
+   * 空间导航吞掉，用户看到的就是「播放器按什么都没反应」。
+   * 换集时 iframe 会因 key 变化重建，这里同样重新抢一次。
+   */
+  useEffect(() => {
+    if (!iframeSrc || !isTv) return;
+    const el = iframeRef.current;
+    if (!el) return;
+    const grab = () => {
+      const node = iframeRef.current;
+      if (!node) return;
+      try {
+        node.focus({ preventScroll: true });
+      } catch {
+        /* 老内核不支持 preventScroll，忽略 */
+      }
+    };
+    // 两次：首屏时 TvFocusRoot 会在 350ms 左右把焦点重置到第一个可聚焦元素，
+    // 只抢一次会被它覆盖；800ms 那次是兜底。
+    const t1 = setTimeout(grab, 300);
+    const t2 = setTimeout(grab, 800);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [iframeSrc, isTv]);
 
   /**
    * TV 遥控器倍速：1 → 1.25 → 1.5 → 2 → 1。
@@ -1406,8 +1442,12 @@ export function PlayerShell({
              节点——浏览器对同一 iframe 仅改 src 不一定重新导航，表现就是
              「连播到下一集没反应」或仍停在上集。加 key 强制重建。 */
           key={iframeSrc}
+          ref={iframeRef}
+          /* tabIndex 是遥控器能否操作它的前提：iframe 拿不到焦点，方向键/OK
+             就全被外层吞掉，官方播放器一动不动（TV 上「按什么都没反应」）。 */
+          tabIndex={0}
           src={iframeSrc}
-          className="absolute inset-0 w-full h-full border-0 bg-black"
+          className="absolute inset-0 w-full h-full border-0 bg-black outline-none"
           allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
           referrerPolicy="origin"
           title={title}
