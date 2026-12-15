@@ -559,9 +559,21 @@ export function MusicPlayerBar() {
      * 但原生一直在正常播 —— 若据此置 error 就会误报「播放失败，请重试」，
      * 而声音其实没断。所以原生托管播放时跳过这个静音元素的 play()，交给原生。
      */
-    if (nativeMedia) return;
     if (wanting) {
+      /**
+       * ★ 壳内也必须真的 play() 这个元素（2026-12-15 修「律动动画不律动」）。
+       *
+       * 以前这里第一行是 if (nativeMedia) return; —— 壳内永远不播这个元素。
+       * 但它正是沉浸页 AnalyserNode 的信号源：元素不播 ⇒ 频谱恒 0 ⇒
+       * 可视化柱子一根都不动（用户反馈「律动动画不律动了」）。
+       *
+       * 元素本身不会出声：建好音频图后由 outGain.gain=0 负责静音，
+       * 图还没建时 audioOutputPlan 会把元素直接 muted。所以这里让它播是安全的，
+       * 只是它的 play() 在直链重取/切歌/回前台的时序竞争下会偶发 reject，
+       * 而原生 ExoPlayer 一直在正常播 —— 绝不能据此置 error 误报「播放失败」。
+       */
       audio.play().catch((err: unknown) => {
+        if (nativeMedia) return; // 原生托管出声，这里的 reject 与用户无关
         // 自动播放策略：浏览器在无用户手势时会拒绝 play()，此时提示用户点一下
         const message = err instanceof Error && /NotAllowed/i.test(err.name + err.message)
           ? '浏览器拦截了自动播放，请点击播放按钮开始'

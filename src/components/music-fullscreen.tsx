@@ -521,8 +521,16 @@ export function MusicFullscreen() {
            * 绝不把死柱冒充「实时音频分析」。
            */
           const st = useMusicPlayer.getState();
-          // 只在「用户想播 + 实际在播 + 没缓冲」时计数；暂停/切歌缓冲期不计，避免误判。
-          if (st.playing && st.wanting && !st.buffering && sum === 0) {
+          /**
+           * 只在「用户想播 + 实际在播 + 没缓冲」时计数；暂停/切歌缓冲期不计，避免误判。
+           *
+           * 壳内例外：那里的信号源是给 analyser 用的静音 <audio>，浏览器若因自动播放
+           * 策略拒绝 play()，频谱会恒 0，而 wanting/buffering 未必同时成立 ——
+           * 旧条件一旦不满足就永远不回落模拟，画面就一直是死柱。
+           * 所以壳内只看 playing，保证至少能退到模拟律动。
+           */
+          const counting = inShell ? st.playing : st.playing && st.wanting && !st.buffering;
+          if (counting && sum === 0) {
             zeroFrames += 1;
             if (zeroFrames >= ZERO_FRAMES_LIMIT) {
               simulated = true;
