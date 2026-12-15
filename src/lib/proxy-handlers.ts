@@ -44,7 +44,18 @@ function isAnonymousImageHost(host: string): boolean {
   return (
     isDoubanHost(h) ||
     h === 'doubanio.viki.moe' || h.endsWith('.doubanio.viki.moe') ||
-    h === 'bgm.tv' || h.endsWith('.bgm.tv')
+    h === 'bgm.tv' || h.endsWith('.bgm.tv') ||
+    /**
+     * 网易云封面 CDN（p1~p4.music.126.net）。
+     *
+     * 2026-12-15 实测：原生壳 ArtFetcher 用不带 Cookie 的连接取封面，目标正是这个域，
+     * 而它不在白名单里 → /api/proxy 直接回 401「未登录」→ artwork 永远为空，
+     * vivo 原子随身听/锁屏只显示歌名。
+     * 它与豆瓣、bgm 同属公开图片 CDN（无 Referer 校验、无鉴权），
+     * 放进匿名图片白名单是同类放宽：仍受 SSRF 防护约束，且只放行图片目标，
+     * 不会变成开放代理。
+     */
+    h === 'music.126.net' || h.endsWith('.music.126.net')
   );
 }
 
