@@ -605,7 +605,7 @@ function MusicPageContent() {
      */
     if (type === 'artist') {
       try {
-        const res = await musicApi.detail({ type: 'artist', id, source: 'netease' });
+        const res = await musicApi.detail({ type: 'artist', id, source: 'netease', refresh: true });
         if (!res.artist) {
           setError('加载「' + name + '」失败，请稍后重试');
           return;
@@ -631,7 +631,12 @@ function MusicPageContent() {
     setSearchType('song');
     setResults([]);
     try {
-      const res = await musicApi.detail({ type, id, source: 'netease' });
+      /**
+       * 打开即同步：跳过服务端 10 分钟详情缓存。
+       * 用户在自己的歌单里加/删歌后，点进来必须看到最新内容；
+       * 缓存只用来兜「反复点开同一个歌单」的重复请求。
+       */
+      const res = await musicApi.detail({ type, id, source: 'netease', refresh: true });
       const tracks = res.playlistTracks || [];
       if (!tracks.length) {
         setError('「' + name + '」暂无可播放曲目，换个内容试试');

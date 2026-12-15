@@ -893,14 +893,23 @@ export async function fetchMusicDetailResponse(params: {
   type: 'album' | 'playlist' | 'artist';
   id: string;
   source?: string | null;
+  /**
+   * 强制回源，跳过 10 分钟详情缓存（仍会写回缓存）。
+   *
+   * 用户在自己的歌单里加/删歌后，点进来必须看到最新内容；详情缓存只是给
+   * 「反复点开同一个歌单」提速用的，不该拦住这种「打开即同步」的场景。
+   */
+  refresh?: boolean;
 }): Promise<MusicDetailResponse> {
   const { type } = params;
   const id = (params.id || '').trim();
   const source = normalizeMusicSourceKey(params.source);
   if (!id) return { error: '缺少 id 参数' };
   const cacheKey = 'detail:' + type + ':' + source + ':' + id;
-  const cached = cacheGet<MusicDetailResponse>(miscCache, cacheKey);
-  if (cached) return cached;
+  if (!params.refresh) {
+    const cached = cacheGet<MusicDetailResponse>(miscCache, cacheKey);
+    if (cached) return cached;
+  }
 
   // 歌单详情：NCM /playlist/detail 优先，失败回落 gdstudio
   if (type === 'playlist') {

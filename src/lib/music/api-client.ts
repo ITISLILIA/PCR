@@ -255,9 +255,14 @@ export const musicApi = {
     );
   },
 
-  detail: (params: { type: 'album' | 'playlist' | 'artist'; id: string; source?: string }, signal?: AbortSignal) => {
+  detail: (
+    params: { type: 'album' | 'playlist' | 'artist'; id: string; source?: string; refresh?: boolean },
+    signal?: AbortSignal
+  ) => {
     const sp = new URLSearchParams({ type: params.type, id: params.id });
     if (params.source) sp.set('source', params.source);
+    // 打开歌单/专辑时强制回源，保证看到云端最新内容（缓存只用来兜慢请求）
+    if (params.refresh) sp.set('refresh', '1');
     return request<MusicDetailResponse>('/api/music/detail?' + sp.toString(), { signal });
   },
 

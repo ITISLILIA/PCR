@@ -1011,19 +1011,30 @@ export function MusicPlayerBar() {
           return;
         }
         const audio = audioRef.current;
+        /**
+         * ★ 壳内不碰播放头（2026-12-16 修「外部打断后从头播/播上一首」）。
+         *
+         * 壳内出声的是原生 ExoPlayer，它自己持有队列与播放头；web 的 currentTime
+         * 只是它的回显，被外部音频焦点打断时可能停在旧值（真机日志：原生 paused
+         * pos=93.5，而 web 记的 at=18）。这里若把 18 写回 store 再 seek，
+         * 原生就被拖回 18s —— 用户看到的就是「打断之后从头/从上一首开始播」。
+         *
+         * 所以壳内只刷新直链与到期时间，位置完全交给原生：
+         * 不写 currentTime、不动 audio.currentTime、不 seek。
+         */
+        const inShellNow = hasNativeMedia();
         const seekTo = resumePosition(resumeAt, useMusicPlayer.getState().duration, audio?.duration ?? 0);
-        // 续播位置必须落到 ref：onCanPlay 时 store 可能已被其它事件改写
-        resumeAtRef.current = seekTo;
+        resumeAtRef.current = inShellNow ? null : seekTo;
         useMusicPlayer.setState({
           src: data.url,
           expiresAt: data.expiresAt ?? null,
           resolvedSource: data.resolvedSource ?? target.source,
-          currentTime: seekTo,
+          ...(inShellNow ? {} : { currentTime: seekTo }),
           refresh: endRefresh(useMusicPlayer.getState().refresh),
           wanting: true,
           buffering: true,
         });
-        if (audio) {
+        if (audio && !inShellNow) {
           audio.currentTime = seekTo;
           void audio.play().catch(() => {});
         }
