@@ -189,7 +189,7 @@ export const SOURCE_DISABLE_THRESHOLD = 2;
  * 而偶发的网络抖动又不该被长期惩罚，所以第 1 级保持得很轻。
  * 下标 i 对应第 i+1 次停用；超出数组长度则进入长期停用（permanent）。
  */
-export const SOURCE_DISABLE_LADDER = [30 * 60 * 1000, 24 * 60 * 60 * 1000];
+export const SOURCE_DISABLE_LADDER = [30 * 60 * 1000, 24 * 60 * 60 * 1000, 7 * 24 * 60 * 60 * 1000];
 
 /** 一次「源被自动停用」的事件，供调用方按级别提示 */
 export interface SourceDisableEvent {
@@ -800,14 +800,18 @@ export const useAppStore = create<AppState>()(
             } else {
               // 第 N 次被停用 → 取阶梯第 N 级；阶梯用尽则进入长期停用
               const nextLevel = disableCount + 1;
-              const ttlMs: number | undefined = SOURCE_DISABLE_LADDER[nextLevel - 1];
+              /**
+               * 阶梯用尽后**不再永久停用**，只重复最长一档（7 天），到期自动恢复。
+               *
+               * 旧的「用尽即 permanent」是个死循环：永久停用的源永远不会再参与搜索，
+               * 也就永远拿不到一次成功记录来清除标记 —— 用户实测「源全失效」，
+               * 15 个源在服务端全部正常，只是本地全被钉死，只能一个个手动恢复。
+               */
+              const idx = Math.min(nextLevel, SOURCE_DISABLE_LADDER.length) - 1;
+              const ttlMs: number = SOURCE_DISABLE_LADDER[idx];
               entry.disableCount = nextLevel;
-              if (ttlMs === undefined) {
-                entry.permanent = true;
-              } else {
-                entry.disabledUntil = now + ttlMs;
-              }
-              events.push({ key: o.sourceKey, level: nextLevel, permanent: ttlMs === undefined, ttlMs });
+              entry.disabledUntil = now + ttlMs;
+              events.push({ key: o.sourceKey, level: nextLevel, permanent: false, ttlMs });
             }
           }
           health[o.sourceKey] = entry;
@@ -1091,7 +1095,13 @@ export function isSourceDisabled(
 ): boolean {
   const e = state.sourceHealth[key];
   if (!e) return false;
-  return e.permanent === true || (!!e.disabledUntil && e.disabledUntil > now);
+  /**
+   * permanent 只作历史兼容，不再参与判定。
+   * 2.0.63 之前阶梯用尽会写 permanent=true，那些源再也拿不到成功记录、
+   * 永远恢复不了（用户实测「源全失效」）。现在一律按「已到期」处理，
+   * 下一次搜索就会重新参与，成功即清空健康度。
+   */
+  return !!e.disabledUntil && e.disabledUntil > now;
 }
 
 /**

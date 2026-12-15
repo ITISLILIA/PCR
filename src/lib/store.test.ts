@@ -311,20 +311,36 @@ describe('点播源自动停用阶梯', () => {
     expect(events[0]).toMatchObject({ level: 2, permanent: false, ttlMs: SOURCE_DISABLE_LADDER[1] });
   });
 
-  it('阶梯用尽 → 长期停用，不随到期恢复，须手动清除', () => {
+  it('阶梯用尽后只重复最长一档（7 天），不再永久停用', () => {
     failTwice('a');
     expire('a');
     failTwice('a');
     expire('a');
     const events = failTwice('a');
-    expect(events[0]).toMatchObject({ level: 3, permanent: true });
-    expect(events[0].ttlMs).toBeUndefined();
-
-    // 即便把停用时间挪到过去也不会自动恢复
-    expire('a');
+    // 第 3 次取阶梯最后一档
+    expect(events[0]).toMatchObject({ level: 3, permanent: false, ttlMs: SOURCE_DISABLE_LADDER[2] });
     expect(isSourceDisabled(store(), 'a')).toBe(true);
 
+    // 到期后自动恢复 —— 这正是修掉「源全失效」的关键：不再有永久死锁
+    expire('a');
+    expect(isSourceDisabled(store(), 'a')).toBe(false);
+
+    // 继续失败只会重复最长一档，绝不升级成永久
+    const again = failTwice('a');
+    expect(again[0]).toMatchObject({ level: 4, permanent: false, ttlMs: SOURCE_DISABLE_LADDER[2] });
+
     store().clearSourceHealth('a');
+    expect(isSourceDisabled(store(), 'a')).toBe(false);
+  });
+
+  it('历史遗留的 permanent=true 视为已到期（老用户自愈）', () => {
+    // 2.0.63 之前阶梯用尽会写 permanent=true，那些源永远拿不到成功记录、
+    // 永远恢复不了（用户实测「源全失效」）。现在判定里不再认它。
+    useAppStore.setState({
+      sourceHealth: {
+        a: { ok: false, failStreak: 9, permanent: true, disableCount: 3, timestamp: Date.now() },
+      },
+    });
     expect(isSourceDisabled(store(), 'a')).toBe(false);
   });
 
