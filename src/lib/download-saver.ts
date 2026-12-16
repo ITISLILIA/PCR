@@ -1,4 +1,16 @@
-import { isShell, requestShell } from './shell-bridge';
+import { getShellPlatform, isShell, requestShell } from './shell-bridge';
+
+/**
+ * 只有 Android 壳（手机/TV）需要原生落盘。
+ *
+ * Windows 壳是 Electron，a.download 由 BrowserWindow 的 will-download 正常接管，
+ * 走内存聚合即可；错误地切到原生路径反而会因为壳里没有 download-adopt 而失败。
+ */
+export function needsNativeDownload(): boolean {
+  if (typeof window === 'undefined' || !isShell()) return false;
+  const p = getShellPlatform();
+  return p === 'android' || p === 'androidtv';
+}
 
 /**
  * 下载文件的保存目标：
@@ -25,7 +37,7 @@ export function supportsFileSystemAccess(): boolean {
 export function detectSavingCapability(): 'fs-access' | 'native' | 'memory' {
   // 壳内 WebView 既没有 showSaveFilePicker，也不会把 <a download> 交给 DownloadListener，
   // 所以这里必须报 native，否则下载会在壳内静默失败
-  if (typeof window !== 'undefined' && isShell()) return 'native';
+  if (needsNativeDownload()) return 'native';
   return supportsFileSystemAccess() ? 'fs-access' : 'memory';
 }
 
@@ -119,8 +131,8 @@ function memoryTarget(filename: string, confirmOverBytes = 500 * 1024 * 1024): S
  * 用户取消文件选择器时抛出 UserCancelledError。
  */
 export async function pickSaveTarget(filename: string, estimatedBytes?: number): Promise<SaveTarget> {
-  // 壳内：原生落盘（不需要文件选择器，也没有可用的 FS Access）
-  if (typeof window !== 'undefined' && isShell()) {
+  // Android 壳：原生落盘（不需要文件选择器，也没有可用的 FS Access）
+  if (needsNativeDownload()) {
     return nativeTarget(filename);
   }
   if (supportsFileSystemAccess()) {

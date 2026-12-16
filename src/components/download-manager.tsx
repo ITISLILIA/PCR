@@ -13,6 +13,7 @@ import {
   type DownloadProgress,
 } from '@/lib/m3u8-downloader';
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
+import { isShell } from '@/lib/shell-bridge';
 import { detectSavingCapability, pickSaveTarget } from '@/lib/download-saver';
 import { Switch } from './settings-shared';
 
@@ -286,8 +287,11 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           <div className="min-w-0">
             <p className="text-sm text-content">经服务器中转下载</p>
             <p className="text-xs text-faint">
-              直连被跨域 / 防盗链 / 混合内容拦下时开启：整集流量（含分片与密钥）经服务器转发，
-              带宽由部署者承担。仅对之后开始的任务生效。
+              直连被跨域 / 防盗链 / 混合内容拦下时开启：整集流量（含分片与密钥）经本机服务转发。
+              {isShell()
+                ? '壳内转发的代理就跑在手机上（127.0.0.1），不占外网带宽，已默认开启。'
+                : '网页版中转会走部署服务器，带宽由部署者承担。'}
+              仅对之后开始的任务生效。
             </p>
           </div>
           <Switch checked={proxy} onChange={onToggleProxy} label="经服务器中转下载" />
