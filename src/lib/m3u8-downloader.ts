@@ -1,6 +1,7 @@
 import { isProxiedUri, PROXY_BASE } from './m3u8';
 import { parseM3u8Playlist, type ParsedPlaylist } from './m3u8-parse';
 import { StreamingTransmuxer } from './mp4-transmuxer';
+import { isMuxJsCompatible, probeTsCodecs, type TsCodecProbe } from './ts-probe';
 
 /**
  * 整集离线下载：
@@ -185,6 +186,86 @@ export interface DownloadJobOptions {
   proxy?: boolean;
 }
 
+/** 给用户看的编码名 */
+function codecLabel(p: TsCodecProbe | null): string {
+  if (!p) return '未知编码';
+  const v =
+    p.video === 'hevc' ? 'H.265' : p.video === 'mpeg2' ? 'MPEG-2' : p.video === 'other' ? '非 H.264' : '';
+  const a = p.audio === 'ac3' ? 'AC-3' : p.audio === 'eac3' ? 'E-AC-3' : p.audio === 'mp3' ? 'MP3' : p.audio === 'other' ? '非 AAC' : '';
+  const parts = [v, a].filter(Boolean);
+  return parts.length ? parts.join(' + ') : '未知编码';
+}
+
+/**
+ * 顺序写出：转封装成 MP4，或直接拼接原始 TS。
+ *
+ * 关键在**写第一片之前先探测编码**。mux.js 只支持 H.264 + AAC，而采集站里
+ * H.265 / AC-3 很常见——遇到时它会在 flush 阶段抛错，此时整集已经下完，
+ * 用户看到的是「分片都下完了，合并时报错」，几百 MB 白下。
+ * 所以：
+ *   1) 首片探出 mux.js 不支持的编码 → 立刻改存原始 .ts（播放器能放）；
+ *   2) 首片转封装抛错（还没写出任何字节）→ 同样安全回退到 .ts；
+ *   3) 已经写出过内容才失败 → 无法干净回退，原样抛错（诚实报失败）。
+ */
+async function writeSequential(ctx: {
+  total: number;
+  target: import('./download-saver').SaveTarget;
+  format: 'TS' | 'MP4';
+  durationSeconds?: number;
+  pause: PauseResumeController;
+  signal: AbortSignal;
+  report: (current: number, total: number, status: DownloadProgress['status'], message?: string) => void;
+  /** 取第 i 片（已解密）；返回 null 表示中止 */
+  fetchChunk: (i: number) => Promise<Uint8Array | null>;
+}): Promise<void> {
+  const { total, target, format, durationSeconds, signal, report, fetchChunk } = ctx;
+  let raw = format === 'TS';
+  // 传入整集时长：mux.js 恒把 moov 时长写成 0xFFFFFFFF（timescale 90000
+  // → 播放器显示 13:15:21），必须在写出 initSegment 前回填真实值
+  let transmuxer = raw ? undefined : new StreamingTransmuxer(target, { durationSeconds });
+  let probed = false;
+
+  const fallbackToTs = (probe: TsCodecProbe | null) => {
+    raw = true;
+    transmuxer = undefined;
+    target.setExtension?.('ts');
+    report(0, total, 'downloading', '源为 ' + codecLabel(probe) + '，改存原始 TS');
+  };
+
+  for (let i = 1; i <= total; i++) {
+    if (signal.aborted) return;
+    const bytes = await fetchChunk(i);
+    if (!bytes) return;
+    if (!probed) {
+      probed = true;
+      const probe = probeTsCodecs(bytes);
+      if (!raw && !isMuxJsCompatible(probe)) fallbackToTs(probe);
+    }
+    if (raw) {
+      await target.write(bytes);
+      continue;
+    }
+    try {
+      await transmuxer!.pushAndTransmux(bytes);
+    } catch (err) {
+      // 首片就失败且一个字都没写出：安全回退，别让用户白下整集
+      if (i === 1 && transmuxer!.getSegmentCount() === 0) {
+        fallbackToTs(null);
+        await target.write(bytes);
+        continue;
+      }
+      /**
+       * 已经写出过内容才失败：无法干净回退（文件里已有半截 fMP4），只能报失败。
+       * 但 mux.js 的原始报错对用户没有信息量，这里补上「为什么会失败、怎么办」。
+       */
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error('转封装失败（第 ' + i + '/' + total + ' 片）：' + reason + '；可在下载设置里改用 TS 格式重试');
+    }
+  }
+  if (raw) await target.close();
+  else await transmuxer!.finish();
+}
+
 /** 无 Cache Storage 的降级：串行下载并立即写出，不落缓存（无断点、并发 1） */
 async function runStreamingJob(ctx: {
   parsed: ParsedPlaylist;
@@ -198,23 +279,27 @@ async function runStreamingJob(ctx: {
 }): Promise<void> {
   const { parsed, format, aesKey, target, pause, signal, total, report } = ctx;
   // MP4 转封装同样是流式的：push 一片立刻产出 fMP4 片段写出，无需聚合整集
-  const transmuxer =
-    format === 'MP4' ? new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration }) : undefined;
-  for (let i = 1; i <= total; i++) {
-    if (signal.aborted) return;
-    await pause.waitIfPaused();
-    const buffer = await fetchSegmentWithRetry(parsed.segments[i - 1].url, i, signal);
-    if (!buffer) return;
-    let data: ArrayBuffer = buffer;
-    if (aesKey && parsed.aesConf) {
-      data = await decryptSegment(buffer, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
-    }
-    if (transmuxer) await transmuxer.pushAndTransmux(new Uint8Array(data));
-    else await target.write(new Uint8Array(data));
-    report(i, total, 'downloading');
-  }
-  if (transmuxer) await transmuxer.finish();
-  else await target.close();
+  await writeSequential({
+    total,
+    target,
+    format,
+    durationSeconds: parsed.totalDuration,
+    pause,
+    signal,
+    report,
+    fetchChunk: async (i) => {
+      if (signal.aborted) return null;
+      await pause.waitIfPaused();
+      const buffer = await fetchSegmentWithRetry(parsed.segments[i - 1].url, i, signal);
+      if (!buffer) return null;
+      let data: ArrayBuffer = buffer;
+      if (aesKey && parsed.aesConf) {
+        data = await decryptSegment(buffer, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
+      }
+      report(i, total, 'downloading');
+      return new Uint8Array(data);
+    },
+  });
 }
 
 /**
@@ -355,12 +440,16 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
 
   // —— 顺序写出（转封装 / 拼接） ——
   report(total, total, 'processing');
-  if (format === 'MP4') {
-    // 传入整集时长：mux.js 恒把 moov 时长写成 0xFFFFFFFF（timescale 90000
-    // → 播放器显示 13:15:21），必须在写出 initSegment 前回填真实值
-    const transmuxer = new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration });
-    for (let i = 1; i <= total; i++) {
-      if (jobSignal.aborted) return;
+  await writeSequential({
+    total,
+    target,
+    format,
+    durationSeconds: parsed.totalDuration,
+    pause,
+    signal: jobSignal,
+    report,
+    fetchChunk: async (i) => {
+      if (jobSignal.aborted) return null;
       await pause.waitIfPaused();
       const resp = await cache.match(new Request(chunkKey(i)));
       if (!resp) throw new Error(`分片 ${i} 缓存丢失，请重试`);
@@ -368,22 +457,8 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
       if (aesKey && parsed.aesConf) {
         data = await decryptSegment(data, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
       }
-      await transmuxer.pushAndTransmux(new Uint8Array(data));
-    }
-    await transmuxer.finish();
-  } else {
-    for (let i = 1; i <= total; i++) {
-      if (jobSignal.aborted) return;
-      await pause.waitIfPaused();
-      const resp = await cache.match(new Request(chunkKey(i)));
-      if (!resp) throw new Error(`分片 ${i} 缓存丢失，请重试`);
-      let data = await resp.arrayBuffer();
-      if (aesKey && parsed.aesConf) {
-        data = await decryptSegment(data, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
-      }
-      await target.write(new Uint8Array(data));
-    }
-    await target.close();
-  }
+      return new Uint8Array(data);
+    },
+  });
   report(total, total, 'done');
 }

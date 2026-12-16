@@ -28,6 +28,14 @@ export interface SaveTarget {
   write(data: Uint8Array): Promise<void>;
   close(): Promise<void>;
   abort(): Promise<void>;
+  /**
+   * 在写出第一片之前改扩展名。
+   *
+   * 转封装回退到原始 TS 时用：mp4-transmuxer 只认 H.264+AAC，遇到 HEVC/AC-3
+   * 必须改存 .ts，否则文件内容和扩展名对不上，播放器按 mp4 解析会报错。
+   * 实现了目标的类型才提供（fs 目标的文件名由用户在选择器里定死，忽略）。
+   */
+  setExtension?(ext: string): void;
 }
 
 export function supportsFileSystemAccess(): boolean {
@@ -50,6 +58,7 @@ export function detectSavingCapability(): 'fs-access' | 'native' | 'memory' {
 function nativeTarget(filename: string): SaveTarget {
   const id = 'dl_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
   let closed = false;
+  let name = filename;
   const endpoint = (action: string, extra = '') =>
     '/api/download/chunk?id=' + encodeURIComponent(id) + '&action=' + action + extra;
 
@@ -67,15 +76,18 @@ function nativeTarget(filename: string): SaveTarget {
     async close() {
       if (closed) return;
       closed = true;
-      const res = await fetch(endpoint('finish', '&name=' + encodeURIComponent(filename)), { method: 'POST' });
+      const res = await fetch(endpoint('finish', '&name=' + encodeURIComponent(name)), { method: 'POST' });
       const j = (await res.json().catch(() => null)) as { path?: string; error?: string; size?: number } | null;
       if (!res.ok || !j?.path) throw new Error(j?.error || '保存失败');
       // 交给原生：把 filesDir 里的成品复制进系统「下载」目录并登记到媒体库
-      await requestShell('download-adopt', { path: j.path, name: filename }, 120000);
+      await requestShell('download-adopt', { path: j.path, name }, 120000);
     },
     async abort() {
       closed = true;
       await fetch(endpoint('abort'), { method: 'POST' }).catch(() => {});
+    },
+    setExtension(ext) {
+      name = name.replace(/\.[^./\\]+$/, '') + '.' + ext;
     },
   };
 }
@@ -90,6 +102,7 @@ function memoryTarget(filename: string, confirmOverBytes = 500 * 1024 * 1024): S
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   let done = false;
+  let name = filename;
   const flush = () => {
     if (done) return;
     done = true;
@@ -97,7 +110,7 @@ function memoryTarget(filename: string, confirmOverBytes = 500 * 1024 * 1024): S
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = filename;
+    a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -121,6 +134,10 @@ function memoryTarget(filename: string, confirmOverBytes = 500 * 1024 * 1024): S
     async abort() {
       done = true;
       chunks.length = 0;
+    },
+    setExtension(ext) {
+      // a.download 在 flush 时才读，改 name 即可
+      name = name.replace(/\.[^./\\]+$/, '') + '.' + ext;
     },
   };
 }
