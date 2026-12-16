@@ -259,7 +259,9 @@ async function writeSequential(ctx: {
        * 但 mux.js 的原始报错对用户没有信息量，这里补上「为什么会失败、怎么办」。
        */
       const reason = err instanceof Error ? err.message : String(err);
-      throw new Error('转封装失败（第 ' + i + '/' + total + ' 片）：' + reason + '；可在下载设置里改用 TS 格式重试');
+      throw new Error(
+        '转封装失败（第 ' + i + '/' + total + ' 片）：' + reason + '；该集可能在传输中损坏，可重试或切换资源'
+      );
     }
   }
   if (raw) await target.close();
