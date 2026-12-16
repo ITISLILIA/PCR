@@ -1,3 +1,5 @@
+import { isShell, requestShell } from './shell-bridge';
+
 /**
  * 下载文件的保存目标：
  * - Chromium（Edge/Chrome）：showSaveFilePicker 边下边写盘（FS Access API），
@@ -9,8 +11,8 @@
  */
 
 export interface SaveTarget {
-  /** 'fs' = 磁盘直写；'memory' = 内存聚合 */
-  kind: 'fs' | 'memory';
+  /** 'fs' = 浏览器磁盘直写；'native' = 壳内原生落盘；'memory' = 内存聚合 */
+  kind: 'fs' | 'native' | 'memory';
   write(data: Uint8Array): Promise<void>;
   close(): Promise<void>;
   abort(): Promise<void>;
@@ -20,8 +22,50 @@ export function supportsFileSystemAccess(): boolean {
   return typeof window !== 'undefined' && 'showSaveFilePicker' in window;
 }
 
-export function detectSavingCapability(): 'fs-access' | 'memory' {
+export function detectSavingCapability(): 'fs-access' | 'native' | 'memory' {
+  // 壳内 WebView 既没有 showSaveFilePicker，也不会把 <a download> 交给 DownloadListener，
+  // 所以这里必须报 native，否则下载会在壳内静默失败
+  if (typeof window !== 'undefined' && isShell()) return 'native';
   return supportsFileSystemAccess() ? 'fs-access' : 'memory';
+}
+
+/**
+ * 壳内原生落盘：分片流式 POST 给本机 Node 写盘，收尾后由原生搬到系统下载目录。
+ *
+ * 为什么不用 DownloadManager 直接下 URL：m3u8 是先拉几百上千个分片再拼起来的，
+ * 成品在内存里、没有可下载的 URL。所以只能「边下边写」，最后再把文件交给原生。
+ */
+function nativeTarget(filename: string): SaveTarget {
+  const id = 'dl_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+  let closed = false;
+  const endpoint = (action: string, extra = '') =>
+    '/api/download/chunk?id=' + encodeURIComponent(id) + '&action=' + action + extra;
+
+  return {
+    kind: 'native',
+    async write(data) {
+      if (closed) return;
+      // Uint8Array 是合法的 BodyInit，但 TS 的 lib.dom 定义比运行时窄，这里显式收窄
+      const res = await fetch(endpoint('write'), { method: 'POST', body: data as unknown as BodyInit });
+      if (!res.ok) {
+        const j = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(j?.error || '写入失败 HTTP ' + res.status);
+      }
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      const res = await fetch(endpoint('finish', '&name=' + encodeURIComponent(filename)), { method: 'POST' });
+      const j = (await res.json().catch(() => null)) as { path?: string; error?: string; size?: number } | null;
+      if (!res.ok || !j?.path) throw new Error(j?.error || '保存失败');
+      // 交给原生：把 filesDir 里的成品复制进系统「下载」目录并登记到媒体库
+      await requestShell('download-adopt', { path: j.path, name: filename }, 120000);
+    },
+    async abort() {
+      closed = true;
+      await fetch(endpoint('abort'), { method: 'POST' }).catch(() => {});
+    },
+  };
 }
 
 export class UserCancelledError extends Error {
@@ -75,6 +119,10 @@ function memoryTarget(filename: string, confirmOverBytes = 500 * 1024 * 1024): S
  * 用户取消文件选择器时抛出 UserCancelledError。
  */
 export async function pickSaveTarget(filename: string, estimatedBytes?: number): Promise<SaveTarget> {
+  // 壳内：原生落盘（不需要文件选择器，也没有可用的 FS Access）
+  if (typeof window !== 'undefined' && isShell()) {
+    return nativeTarget(filename);
+  }
   if (supportsFileSystemAccess()) {
     try {
       // Safari 会暴露 showSaveFilePicker 之外的旧实现；直接 try/catch 兜底

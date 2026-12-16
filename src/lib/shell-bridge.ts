@@ -44,7 +44,13 @@ export type ShellMessageType =
   | 'hot-update-info'
   | 'hot-update-check'
   | 'hot-update-apply'
-  | 'hot-update-rollback';
+  | 'hot-update-rollback'
+  /**
+   * 壳内下载落盘：把内嵌 Node 写好的文件搬进系统「下载」目录。
+   * 背景：WebView 没有 FS Access，a.download 也不会被接收，
+   * 所以下载必须走「分片写盘 -> 原生接管」这条链路（见 download-saver.ts）。
+   */
+  | 'download-adopt';
 
 export type ShellInboundType = 'shell-response' | 'media-state' | 'tv-back' | 'app-visibility';
 
