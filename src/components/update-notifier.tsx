@@ -6,8 +6,8 @@ import { isShell } from '@/lib/shell-bridge';
 
 /**
  * 兜底源：GitHub 上的 package.json（走 jsDelivr 的 gh 通道，比 raw.githubusercontent 稳）。
- * 注意：这份 package.json 的 version 是内嵌引擎版本（如 2.21.1），**不是发版号**，
- * 所以真正的发版号写在仓库根目录的 CLIENT_VERSION.txt 里，由发版脚本一并更新。
+ * 仓库根目录的 CLIENT_VERSION.txt 与 CLIENT_VERSION 同源（都是 PCR 发版号），
+ * 由发版脚本一并更新；package.json 的 version 也已统一成同一个号。
  * 仓库私有/被封时这里也取不到，那就只剩下载站一条路，不会误报。
  */
 const GITHUB_VERSION_FILE = 'https://cdn.jsdelivr.net/gh/ITISLILIA/PCR@main/CLIENT_VERSION.txt';

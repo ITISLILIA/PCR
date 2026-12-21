@@ -22,22 +22,58 @@ function readAppVersion(): string {
  */
 function assertVersionConsistency(): void {
   if (process.env.SKIP_VERSION_CHECK === '1') return;
-  const clientTs = fs.readFileSync(path.join(process.cwd(), 'src/lib/client-version.ts'), 'utf8');
-  const m = clientTs.match(/export const CLIENT_VERSION = '([^']+)'/);
-  const client = m ? m[1] : null;
-  const app = readAppVersion();
+  const root = process.cwd();
+  const clientTs = fs.readFileSync(path.join(root, 'src/lib/client-version.ts'), 'utf8');
+  const client = (clientTs.match(/export const CLIENT_VERSION = '([^']+)'/) || [])[1];
   if (!client) throw new Error('[version] 读不到 src/lib/client-version.ts 的 CLIENT_VERSION');
-  // package.json 是内嵌引擎版本（2.21.x），与客户端发版号（2.0.x）是两条线，不要求相等；
-  // 只要求 CLIENT_VERSION 形如 X.Y.Z，避免被改成空串/占位符。
   if (!/^\d+\.\d+\.\d+$/.test(client)) {
     throw new Error('[version] CLIENT_VERSION 必须是 X.Y.Z，当前：' + client);
   }
-  if (process.env.APP_VERSION && process.env.APP_VERSION !== client && /^2\.0\./.test(process.env.APP_VERSION)) {
+
+  /**
+   * 逐个平台对账。
+   *
+   * 历史上版本号散在五处，改漏一处的后果很实在：客户端更新提示一直弹
+   * （CLIENT_VERSION 落后于 LATEST_VERSION.txt），或者热更新的 minAppVersion
+   * 判定错位（web 包比 APK 新，装上就缺接口）。所以这里不一致直接让构建失败。
+   *
+   * 找不到的文件跳过 —— Docker 构建只拷 LibreTV，没有 desktop-mobile。
+   */
+  const checks: { label: string; file: string; pattern: RegExp }[] = [
+    { label: 'package.json', file: path.join(root, 'package.json'), pattern: /^\s*"version"\s*:\s*"([^"]+)"/m },
+    {
+      label: 'android',
+      file: path.join(root, '..', 'desktop-mobile', 'android', 'app', 'build.gradle'),
+      pattern: /^[ \t]*versionName[ \t]+"([^"]+)"/m,
+    },
+    {
+      label: 'androidtv',
+      file: path.join(root, '..', 'desktop-mobile', 'androidtv', 'app', 'build.gradle.kts'),
+      pattern: /^[ \t]*versionName[ \t]*=[ \t]*"([^"]+)"/m,
+    },
+    {
+      label: 'windows',
+      file: path.join(root, '..', 'desktop-mobile', 'windows', 'package.json'),
+      pattern: /^\s*"version"\s*:\s*"([^"]+)"/m,
+    },
+  ];
+
+  const drift: string[] = [];
+  for (const c of checks) {
+    if (!fs.existsSync(c.file)) continue;
+    const hit = fs.readFileSync(c.file, 'utf8').match(c.pattern);
+    if (!hit) continue;
+    if (hit[1] !== client) drift.push(c.label + '=' + hit[1]);
+  }
+  if (drift.length > 0) {
     throw new Error(
-      '[version] APP_VERSION(' + process.env.APP_VERSION + ') 与 CLIENT_VERSION(' + client + ') 不一致，发版前请同步',
+      '[version] 版本号不一致：CLIENT_VERSION=' + client + '，但 ' + drift.join('、') +
+        '。PCR 只有一个版本号，发版前请把这几个文件一起改。',
     );
   }
-  void app;
+  if (process.env.APP_VERSION && process.env.APP_VERSION !== client) {
+    throw new Error('[version] APP_VERSION(' + process.env.APP_VERSION + ') 与 CLIENT_VERSION(' + client + ') 不一致');
+  }
 }
 assertVersionConsistency();
 

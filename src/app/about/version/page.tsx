@@ -174,11 +174,11 @@ export default function VersionPage() {
         <section>
           <h1 className="text-xl font-bold text-content mb-1">版本详情</h1>
           <p className="text-sm text-muted">
-            当前版本 <span className="text-accent font-mono font-semibold">{CLIENT_VERSION}</span>
-            <span className="text-faint text-xs ml-2">（客户端发布版本）</span>
+            当前版本 <span className="text-accent font-mono font-semibold">v{CLIENT_VERSION}</span>
+            <span className="text-faint text-xs ml-2">（全平台统一版本号）</span>
           </p>
           <p className="text-xs text-faint mt-1">
-            页脚显示的 v2.21.1 是站点引擎版本，两者独立演进。
+            页脚、安装包、内嵌服务端、热更新清单都用同一个版本号，构建时自动校验，不一致会直接构建失败。
           </p>
         </section>
 
