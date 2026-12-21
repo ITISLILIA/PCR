@@ -49,6 +49,13 @@ const nextConfig: NextConfig = {
   env: { APP_VERSION: readAppVersion() },
   // 采集站/豆瓣等上游地址在运行时由用户配置，构建期无法枚举，关闭图片优化改用 <img>
   images: { unoptimized: true },
+  /**
+   * 部署在子路径时用（如 https://dl.lili123.eu.org/pcr/）。
+   * 必须由环境变量控制 —— APK / Windows 壳里的 web 跑在**根路径**，
+   * 写死 basePath 会让它们所有资源路径 404。
+   * 只有 pcr-web.service 那个部署实例会设这个变量。
+   */
+  basePath: process.env.PCR_BASE_PATH || '',
 };
 
 export default nextConfig;

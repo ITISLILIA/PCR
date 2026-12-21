@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { DOWNLOAD_SITE, CLIENT_VERSION, compareVersion } from '@/lib/client-version';
+import { isShell } from '@/lib/shell-bridge';
 
 /**
  * 兜底源：GitHub 上的 package.json（走 jsDelivr 的 gh 通道，比 raw.githubusercontent 稳）。
@@ -43,7 +44,17 @@ export function UpdateNotifier() {
    */
   const [retryTick, setRetryTick] = useState(0);
 
+  /**
+   * 只有原生壳需要「有新版本」提示。
+   *
+   * 网页版（pcr.lili123.eu.org）本身就是服务器上最新那份，而 LATEST_VERSION.txt
+   * 记的是**安装包**版本号，两者没有可比性 —— 不加这个判断，线上网页版会一直
+   * 误报「发现新版本 2.0.68（当前 2.0.57）」。
+   */
+  const inShell = typeof window !== 'undefined' && isShell();
+
   useEffect(() => {
+    if (!inShell) return;
     // 用户点过「以后再说」就把那个版本号记下来，不再重复骚扰；
     // 下次发的新版本号不同，仍会正常提示
     let skipped = '';
@@ -77,6 +88,7 @@ export function UpdateNotifier() {
    * 两者都不通就什么都不做 —— 宁可不提示，也不报假版本。
    */
   useEffect(() => {
+    if (!inShell) return;
     if (latest) return;
     const timer = window.setTimeout(() => {
       fetch(GITHUB_VERSION_FILE, { cache: 'no-store' })
@@ -103,6 +115,7 @@ export function UpdateNotifier() {
   // 补查：挂载后 2.5 秒再来一次（内嵌服务首帧常常还没就绪），
   // 以及页面重新可见 / 恢复在线时再查一次。只补两次，不做轮询。
   useEffect(() => {
+    if (!inShell) return;
     let done = false;
     const kick = () => {
       if (done) return;
@@ -122,7 +135,7 @@ export function UpdateNotifier() {
     };
   }, [latest]);
 
-  if (!latest || dismissed || silent) return null;
+  if (!inShell || !latest || dismissed || silent) return null;
 
   const close = () => {
     setDismissed(true);

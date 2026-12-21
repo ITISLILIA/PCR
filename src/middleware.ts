@@ -36,7 +36,8 @@ export function middleware(req: NextRequest) {
   const ua = req.headers.get('user-agent');
   if (isWebAccessAllowed(host, ua)) return NextResponse.next();
 
-  const isApi = req.nextUrl.pathname.startsWith('/api/');
+  // 部署在子路径（basePath=/pcr）时 pathname 可能带前缀，用 includes 判断更稳
+  const isApi = req.nextUrl.pathname.includes('/api/');
   if (isApi) {
     return NextResponse.json(
       { error: '网页版仅支持 iOS 访问' },
