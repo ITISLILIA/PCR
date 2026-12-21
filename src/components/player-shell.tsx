@@ -454,6 +454,16 @@ export function PlayerShell({
     hlsRef.current = null;
     currentMediaUrlRef.current = mediaUrl;
 
+    /**
+     * 不发 Referer：不少采集站 CDN 有防盗链 WAF，看到陌生 Referer 直接回 444
+     * （实测 vv.jisuzyv.com / play.hhuus.com 就是这种）。不带 Referer 时普遍放行。
+     * APK 里的 ExoPlayer 本来也不发 Referer，网页端对齐它能少掉一大类
+     * 「有的源能播、有的源播不了」的随机差异。
+     * 用 setAttribute 而不是属性赋值：TS 的 HTMLVideoElement 类型里没有
+     * referrerPolicy（只有 iframe 有），但浏览器对 media 元素支持这个属性。
+     */
+    video.setAttribute('referrerpolicy', 'no-referrer');
+
     let restoreInFlight = false;
     const restoreAndStart = async () => {
       if (restoredRef.current || restoreInFlight) return;
@@ -500,17 +510,23 @@ export function PlayerShell({
      *    而采集站的 m3u8 普遍没有 Access-Control-Allow-Origin，加了就加载失败；
      * 2) 没有 hls.js 的恢复机制，失败时只能「直连→代理重试一次 → 弹换源面板」。
      */
-    const setupNativeHls = (v: HTMLVideoElement, url: string, canProxy: boolean) => {
+    const setupNativeHls = (v: HTMLVideoElement, url: string) => {
+      /**
+       * 摘掉 crossOrigin 是关键：media 元素在**没有** crossorigin 属性时，
+       * 请求属于 no-cors，WebKit 自己拉 m3u8 与分片、不经过 fetch ——
+       * **因此不受 CORS 限制**，也不需要 /api/proxy 中转。
+       * 这正是「视频数据不经过服务器」能成立的原因。
+       */
       v.removeAttribute('crossorigin');
       const onError = () => {
         const code = v.error?.code;
-        if (canProxy && !url.startsWith('/api/proxy')) {
-          showHint('直连失败，改用代理重试...');
-          setupHls(v, '/api/proxy?url=' + encodeURIComponent(url), false);
-          return;
-        }
+        /**
+         * 原生路径**故意不回落 /api/proxy**：代理会让整集流量过服务器，
+         * 与「视频不经过服务器」的目标冲突。这里只报错并引导换源
+         * （换源面板测速后会自动切到能直连的源）。
+         */
         setError('视频加载失败' + (code ? '（错误码 ' + code + '）' : ''));
-        propsRef.current.onRequestSwitchSource?.('原生 HLS 加载失败');
+        propsRef.current.onRequestSwitchSource?.('原生 HLS 加载失败，请换源');
       };
       v.addEventListener('error', onError);
       const prevCleanup = restoreCleanupRef.current;
@@ -532,7 +548,7 @@ export function PlayerShell({
      */
     const mode = pickHlsMode(Hls.isSupported(), video.canPlayType('application/vnd.apple.mpegurl'));
     if (mode === 'native') {
-      setupNativeHls(video, mediaUrl, allowProxyFallback);
+      setupNativeHls(video, mediaUrl);
       return;
     }
     if (mode === 'unsupported') {
