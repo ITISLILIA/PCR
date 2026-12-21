@@ -129,6 +129,8 @@ export interface AuthStatusResponse {
   passwordRequired: boolean;
   /** 当前会话是否已验证 */
   verified: boolean;
+  /** 服务端以 AUTH_DISABLED=1 关闭了密码校验（此时 verified 恒为 true） */
+  authDisabled?: boolean;
   version: string;
   /** 部署者通过 DEFAULT_SOURCES 环境变量预置的采集站（未配置时为空数组） */
   defaultSources: SourceConfig[];

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { afterEach, beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
-import { SESSION_COOKIE, checkPassword, checkRateLimit, clearRateLimit, sessionFromCookieHeader, signSession, verifySession } from './auth';
+import { SESSION_COOKIE, checkPassword, checkRateLimit, clearRateLimit, isAuthDisabled, sessionFromCookieHeader, signSession, verifySession } from './auth';
 
 /**
  * 会话鉴权单测：HMAC 签名/校验、过期、防篡改、密码恒定时间比较、登录限流。
@@ -93,6 +93,30 @@ describe('sessionFromCookieHeader', () => {
     expect(sessionFromCookieHeader('')).toBe(false);
     expect(sessionFromCookieHeader(`other=1`)).toBe(false);
     expect(sessionFromCookieHeader(`${SESSION_COOKIE}=${token}x`)).toBe(false);
+  });
+});
+
+describe('isAuthDisabled', () => {
+  const saved = process.env.AUTH_DISABLED;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.AUTH_DISABLED;
+    else process.env.AUTH_DISABLED = saved;
+  });
+
+  it('未设置 / 空 / 0 / false 一律视为关闭（默认必须输密码）', () => {
+    delete process.env.AUTH_DISABLED;
+    expect(isAuthDisabled()).toBe(false);
+    for (const v of ['', '  ', '0', 'false', 'no', 'off', 'anything']) {
+      process.env.AUTH_DISABLED = v;
+      expect(isAuthDisabled()).toBe(false);
+    }
+  });
+
+  it('1 / true / yes / on（大小写与空格不敏感）视为开启', () => {
+    for (const v of ['1', 'true', 'TRUE', ' True ', 'yes', 'on']) {
+      process.env.AUTH_DISABLED = v;
+      expect(isAuthDisabled()).toBe(true);
+    }
   });
 });
 

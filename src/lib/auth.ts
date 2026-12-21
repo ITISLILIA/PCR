@@ -20,6 +20,19 @@ export function isPasswordConfigured(): boolean {
   return getPassword().length > 0;
 }
 
+/**
+ * 免密模式：AUTH_DISABLED=1 时所有请求都视为已通过会话校验，页面不再弹登录框。
+ *
+ * 用途：部署在「准入已由外层完成」的场景，例如 iOS 网页版——nginx/中间件已按
+ * User-Agent 拦掉非 iOS 访问，再要求输一遍密码只是多一道手续。
+ * 默认关闭：未显式开启时行为与原来完全一致，必须配置 PASSWORD 才能使用。
+ * 注意：开启后 PASSWORD 仍然生效（配了也没有意义），但没有登录入口。
+ */
+export function isAuthDisabled(): boolean {
+  const v = (process.env.AUTH_DISABLED || '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'yes' || v === 'on';
+}
+
 function getSecret(): string {
   if (process.env.PROXY_SECRET) return process.env.PROXY_SECRET;
   return crypto.createHash('sha256').update(getPassword() + ':libretv::session-salt').digest('hex');

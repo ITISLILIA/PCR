@@ -44,6 +44,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [checked, setChecked] = useState(false);
   const [verified, setVerified] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
+  /** 服务端 AUTH_DISABLED=1：不需要登录，但也不该按「需要配置密码」提示 */
+  const [authDisabled, setAuthDisabled] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const { toast } = useToast();
@@ -57,7 +59,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then((s) => {
         if (cancelled) return;
         setVerified(s.verified);
-        setSetupRequired(!s.passwordRequired);
+        // 免密模式（AUTH_DISABLED=1）下 passwordRequired 可能仍为 true，
+        // 但服务端不会再拦请求，所以不能提示「需要配置密码」
+        setAuthDisabled(Boolean(s.authDisabled));
+        setSetupRequired(!s.passwordRequired && !s.authDisabled);
         setVersion(s.version);
         setChecked(true);
       })
@@ -122,9 +127,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * AuthProvider 仍按"未验证"处理，于是先弹一次登录框（无触摸的远程测试机上
    * 直接卡死在这里）。壳内页面本来就只能从本机服务加载，不存在"外人访问"，
    * 免掉这层不影响安全性；预置订阅同步同样补跑一次。
+   *
+   * 免密模式（服务端 AUTH_DISABLED=1）走同一分支：状态接口一般已经回了 verified=true，
+   * 这里兜住缓存陈旧/竞态的情况，避免残留的登录框卡住 iOS 网页版。
    */
   useEffect(() => {
-    if (checked && !verified && !setupRequired && isShell()) {
+    if (checked && !verified && !setupRequired && (isShell() || authDisabled)) {
       setVerified(true);
       setModalOpen(false);
       void applyEnvPresets(
@@ -132,7 +140,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         { verified: true }
       ).catch(() => {});
     }
-  }, [checked, verified, setupRequired, queryClient]);
+  }, [checked, verified, setupRequired, authDisabled, queryClient]);
 
   return (
     <AuthContext.Provider value={{ checked, verified, setupRequired, version, openLogin, logout }}>
