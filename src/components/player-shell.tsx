@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Artplayer from 'artplayer';
 import Hls, { type HlsConfig } from 'hls.js';
+import { pickHlsMode } from '@/lib/hls-mode';
 
 import { PlaybackRecovery, describeHlsError } from '@/lib/playback-recovery';
 import { createHlsLoader } from '@/lib/hls-loader';
@@ -450,9 +451,8 @@ export function PlayerShell({
     restoreCleanupRef.current?.();
     restoreCleanupRef.current = null;
     hlsRef.current?.destroy();
+    hlsRef.current = null;
     currentMediaUrlRef.current = mediaUrl;
-    const hls = new Hls(buildHlsConfig());
-    hlsRef.current = hls;
 
     let restoreInFlight = false;
     const restoreAndStart = async () => {
@@ -492,6 +492,56 @@ export function PlayerShell({
       restoreEvents.forEach((event) => video.removeEventListener(event, onRestoreEvent));
     };
 
+    /**
+     * 原生 HLS 播放（iOS Safari 专用）。
+     *
+     * 两处与 hls.js 路径的差别：
+     * 1) 必须摘掉 crossOrigin —— moreVideoAttr 设了 anonymous，那会强制 CORS，
+     *    而采集站的 m3u8 普遍没有 Access-Control-Allow-Origin，加了就加载失败；
+     * 2) 没有 hls.js 的恢复机制，失败时只能「直连→代理重试一次 → 弹换源面板」。
+     */
+    const setupNativeHls = (v: HTMLVideoElement, url: string, canProxy: boolean) => {
+      v.removeAttribute('crossorigin');
+      const onError = () => {
+        const code = v.error?.code;
+        if (canProxy && !url.startsWith('/api/proxy')) {
+          showHint('直连失败，改用代理重试...');
+          setupHls(v, '/api/proxy?url=' + encodeURIComponent(url), false);
+          return;
+        }
+        setError('视频加载失败' + (code ? '（错误码 ' + code + '）' : ''));
+        propsRef.current.onRequestSwitchSource?.('原生 HLS 加载失败');
+      };
+      v.addEventListener('error', onError);
+      const prevCleanup = restoreCleanupRef.current;
+      restoreCleanupRef.current = () => {
+        prevCleanup?.();
+        v.removeEventListener('error', onError);
+      };
+      v.src = url;
+      v.load();
+      // 元数据若已就绪（同一元素复用），直接尝试恢复进度
+      void restoreAndStart();
+    };
+
+    /**
+     * iPhone Safari 没有 MediaSource（MSE），hls.js 的 attachMedia 根本挂不上，
+     * m3u8 直接播不了。这类浏览器改走**原生 HLS**：把 m3u8 交给 video.src，
+     * Safari 自己解析。桌面 Chrome / 安卓 / 桌面 Safari 都支持 MSE，仍走 hls.js
+     * （倍速微调、预取、换源恢复那些增强只有 hls.js 路径有）。
+     */
+    const mode = pickHlsMode(Hls.isSupported(), video.canPlayType('application/vnd.apple.mpegurl'));
+    if (mode === 'native') {
+      setupNativeHls(video, mediaUrl, allowProxyFallback);
+      return;
+    }
+    if (mode === 'unsupported') {
+      setError('当前浏览器不支持 HLS 播放，请换用其他浏览器');
+      return;
+    }
+
+    const hls = new Hls(buildHlsConfig());
+    hlsRef.current = hls;
     hls.loadSource(mediaUrl);
     hls.attachMedia(video);
 
