@@ -838,16 +838,6 @@ function MusicPageContent() {
                 </button>
               ))}
             </div>
-            {/* 回站点首页：pcr 网页版只是 lili123 站点下的一个应用，留一个返回入口。
-                用外链不用 Link：目标是另一个域（lili123.eu.org/nav/），不属于本站路由。 */}
-            <a
-              href="https://lili123.eu.org/nav/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="ml-auto shrink-0 px-2.5 py-1 rounded-full text-xs border border-line text-muted hover:text-content hover:border-accent/40 transition-colors"
-            >
-              ← 首页
-            </a>
           </div>
 
           <div className="flex items-center gap-1 overflow-x-auto scrollbar-thin border-b border-line">
