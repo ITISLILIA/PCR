@@ -8,7 +8,7 @@ export const DOWNLOAD_SITE = 'https://www.lili123.eu.org/download/libretv/';
 /** 与站点 /api/status 的 version（2.21.x 系）不同，这是**客户端发布版本**（2.0.x 系）。
  *  发版时必须同步改这里：Android/TV/Windows/macOS 四个包都读这个常量。
  *  版本规则：功能更新 +0.1，修 bug +0.01。 */
-export const CLIENT_VERSION = '2.0.71';
+export const CLIENT_VERSION = '2.0.72';
 
 export function compareVersion(a: string, b: string): number {
   const pa = a.split('.').map(Number);
