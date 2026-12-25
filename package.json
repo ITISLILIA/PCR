@@ -1,6 +1,6 @@
 {
   "name": "pcr",
-  "version": "2.0.73",
+  "version": "2.0.75-sp1",
   "private": true,
   "description": "PCR (Play / Cast / Rhythm) — 影视 / 直播 / 音乐聚合客户端（Next.js）",
   "license": "AGPL-3.0-or-later",

@@ -1535,11 +1535,15 @@ export function PlayerShell({
           preload="auto"
         />
       ) : null}
-      {/* iframe 里播完不会给我们 ended，连播只能手动触发，所以在画面上常驻一个「下一集」 */}
+      {/* iframe 里播完不会给我们 ended，连播只能手动触发，所以在画面上常驻一个「下一集」。
+          位置必须避开平台播放器自己的控制条：原来贴 bottom-3 right-3，正好压在
+          iframe 里的「全屏」按钮上，用户想点全屏总是误触到这里（真机反馈）。
+          现在抬到控制条上方（bottom-20 ≈ 80px），并缩小一点降低遮挡。 */}
       {iframeSrc && !iframeTakeover && propsRef.current.hasNextEpisode && (
         <button
           type="button"
-          className="absolute bottom-3 right-3 z-10 rounded-full bg-black/70 px-3 py-1.5 text-xs text-white transition-colors hover:bg-black/90"
+          aria-label="下一集"
+          className="absolute bottom-20 right-3 z-10 rounded-full bg-black/60 px-2.5 py-1 text-[11px] leading-tight text-white/90 backdrop-blur-sm transition-colors hover:bg-black/85 active:scale-95"
           onClick={() => propsRef.current.onNextEpisode?.()}
         >
           下一集 ›

@@ -26,8 +26,9 @@ function assertVersionConsistency(): void {
   const clientTs = fs.readFileSync(path.join(root, 'src/lib/client-version.ts'), 'utf8');
   const client = (clientTs.match(/export const CLIENT_VERSION = '([^']+)'/) || [])[1];
   if (!client) throw new Error('[version] 读不到 src/lib/client-version.ts 的 CLIENT_VERSION');
-  if (!/^\d+\.\d+\.\d+$/.test(client)) {
-    throw new Error('[version] CLIENT_VERSION 必须是 X.Y.Z，当前：' + client);
+  // 允许单平台小补丁的 sp 后缀：2.0.75-sp1（主版本不动，只递增 sp）
+  if (!/^\d+\.\d+\.\d+(-sp\d+)?$/.test(client)) {
+    throw new Error('[version] CLIENT_VERSION 必须是 X.Y.Z 或 X.Y.Z-spN，当前：' + client);
   }
 
   /**
