@@ -46,7 +46,10 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   return (
     <>
       <header className="sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center gap-3">
+        {/* 高度不再写死 h-14：窄屏下导航会换到第二行，固定高度会把两行挤到框外
+            （实测 390px 时第一行跑到 -8px、第二行溢出到 62px，等于被裁掉）。
+            改成 min-h-14 让头部随内容长高。 */}
+        <div className="max-w-6xl mx-auto px-4 min-h-14 flex items-center gap-3">
           <Link href="/" aria-label="PCR 首页" className="flex items-center shrink-0">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/icons/icon-512.png" alt="PCR" className="w-7 h-7 rounded-lg" />
@@ -116,8 +119,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
           {/* 窄屏防溢出：原本 6 个文字链接 + 主题 + 3 个图标按钮在 360px 下会顶到 452px，
               把整页撑出横向滚动条（/live、/devices 实测 clientWidth 360 / scrollWidth 452）。
-              做法：允许换行、并让"观看历史/下载/设置"三个次要图标在 <sm 时隐藏
-              （它们都能从底部/侧栏或设置里进入），保住主导航与搜索框不互相挤压。 */}
+              做法：允许换行（头部已改为 min-h-14 会跟着长高）+ 次要图标按需隐藏。
+              注意「下载管理」不能隐藏：竖屏手机上没有别的入口能进下载列表，用户实测
+              找不到（2026-12-25）。它常驻显示，只把「观看历史」在 <sm 时收起。 */}
           <nav className="flex flex-wrap items-center gap-1 ml-auto min-w-0">
             <HeaderLink href="/music" active={pathname.startsWith('/music')}>
               听歌
@@ -141,7 +145,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <IconButton label="观看历史" onClick={() => setHistoryOpen(true)} className="hidden sm:inline-flex">
               <Icon name="clock" />
             </IconButton>
-            <IconButton label="下载管理" onClick={requestShowDownloadManager} className="hidden sm:inline-flex">
+            <IconButton label="下载管理" onClick={requestShowDownloadManager}>
               <Icon name="download" />
             </IconButton>
             <IconButton label="设置" onClick={() => setSettingsOpen(true)}>

@@ -211,6 +211,27 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     };
   }, [refresh, scheduleNext, toast]);
 
+  /**
+   * 状态自愈：把上次会话遗留的「下载中」归位成「已暂停」。
+   *
+   * 壳内切到后台/锁屏后 WebView 的 JS 会被系统挂起，进程可能被回收 —— 数据库里
+   * 那条记录却还是 downloading，于是抽屉里一直显示"下载中"却永远不动，也没有
+   * 「继续」按钮（参考实现 link-downloader 的做法：暂停态可续，别留幽灵任务）。
+   * 分片都在 Cache Storage 里，归位后点继续就能接着下。
+   */
+  const healStaleTasks = useCallback(async () => {
+    const all = await db.downloads.toArray();
+    const stale = all.filter((t) => t.status === 'downloading' && !running.current.has(t.id));
+    if (stale.length === 0) return;
+    await Promise.all(stale.map((t) => db.downloads.update(t.id, { status: 'paused', updatedAt: Date.now() })));
+    refresh();
+  }, [refresh]);
+
+  // 挂载即自愈：不依赖抽屉是否打开，否则幽灵状态会一直留着
+  useEffect(() => {
+    void healStaleTasks();
+  }, [healStaleTasks]);
+
   // 抽屉打开时：刷新保存能力与任务列表，并启动排队中的任务
   useEffect(() => {
     if (!isOpen) return;
@@ -219,8 +240,9 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     // 顺带重读下载设置：多标签页下另一处改了开关也能同步过来
     setProxy(loadDownloadSettings().proxy);
     refresh();
+    void healStaleTasks();
     scheduleNext();
-  }, [isOpen, refresh, scheduleNext]);
+  }, [isOpen, refresh, scheduleNext, healStaleTasks]);
 
   const onToggleProxy = (next: boolean) => {
     // 以落库结果为准回写 state：存储不可用（隐私模式）时 UI 不能假装已保存
@@ -257,6 +279,27 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     void handle; // downloading 且无 handle：状态漂移，等待调度器自愈
   };
 
+  /**
+   * 「全部继续」：一次性恢复所有可续任务（对应参考实现 link-downloader 的同名按钮）。
+   *
+   * 只在壳内出现：浏览器每个任务都要弹一次保存位置选择器，一次手势里连弹 N 个
+   * 会被拦；壳内走原生落盘，pickSaveTarget 不需要选择器，可以批量续。
+   */
+  const resumable = tasks.filter((t) => t.status === 'paused' || t.status === 'waiting' || t.status === 'error');
+  const onResumeAll = async () => {
+    for (const t of resumable) {
+      try {
+        const target = await pickSaveTarget(`${t.title}.${t.format.toLowerCase()}`);
+        (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget = { id: t.id, target };
+        await db.downloads.update(t.id, { status: 'waiting', updatedAt: Date.now() });
+      } catch {
+        // 单个失败不挡其它任务
+      }
+    }
+    refresh();
+    scheduleNext();
+  };
+
   const onCancel = async (entry: DownloadTaskEntry) => {
     running.current.get(entry.id)?.abort.abort();
     running.current.delete(entry.id);
@@ -271,6 +314,33 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       'info'
     );
   };
+
+  /**
+   * 下载期间申请屏幕常亮。
+   *
+   * 壳内（Android WebView）锁屏或切后台会被系统挂起，分片下载随之停住 ——
+   * 参考实现 link-downloader 用前台服务解决，我们没有原生服务，退一步用
+   * Wake Lock：只要屏幕亮着，WebView 就一直在跑。
+   */
+  const anyDownloading = tasks.some((t) => t.status === 'downloading');
+  useEffect(() => {
+    if (!anyDownloading) return;
+    const wl = (navigator as unknown as { wakeLock?: { request?: (type: string) => Promise<{ release?: () => Promise<void> }> } }).wakeLock;
+    if (!wl?.request) return;
+    let released = false;
+    let sentinel: { release?: () => Promise<void> } | undefined;
+    void wl
+      .request('screen')
+      .then((s) => {
+        if (released) void s.release?.();
+        else sentinel = s;
+      })
+      .catch(() => {});
+    return () => {
+      released = true;
+      void sentinel?.release?.();
+    };
+  }, [anyDownloading]);
 
   const statusLabel: Record<DownloadTaskEntry['status'], string> = {
     waiting: '排队中',
@@ -306,6 +376,15 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           {chunkCache ? ' · 支持断点续传' : ' · 当前环境无断点缓存（需 HTTPS 访问）'} ·
           同时进行 {Math.min(running.current.size, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS} 个任务
         </p>
+        {capability === 'native' && resumable.length > 0 && (
+          <button
+            type="button"
+            className="w-full py-2 rounded-lg bg-chip hover:bg-hover text-sm text-content transition-colors"
+            onClick={() => void onResumeAll()}
+          >
+            全部继续（{resumable.length} 个任务）
+          </button>
+        )}
         {tasks.length === 0 && (
           <div className="py-10 text-center text-sm text-faint">
             暂无下载任务。在播放页点击「下载本集」开始。
