@@ -50,7 +50,13 @@ export type ShellMessageType =
    * 背景：WebView 没有 FS Access，a.download 也不会被接收，
    * 所以下载必须走「分片写盘 -> 原生接管」这条链路（见 download-saver.ts）。
    */
-  | 'download-adopt';
+  | 'download-adopt'
+  /**
+   * 媒体地址嗅探：壳在 WebView 网络层记下的 .m3u8/.mp4/.flv（新的在前）。
+   * 小北平台源（flymusics:qq/youku/mgtv/bilibili/qiyi）只把真地址交给播放页自己的
+   * JS，服务端解析不了，所以「下载本集」在拿到非直链时用这里最近的一条。
+   */
+  | 'sniffed-media';
 
 export type ShellInboundType = 'shell-response' | 'media-state' | 'tv-back' | 'app-visibility';
 
@@ -316,6 +322,19 @@ function nextRequestId(): string {
  * 请求/应答模式：带 id 发消息，等待壳回 { type:'shell-response', id, ok, payload }。
  * 超时（默认 4s）或壳返回 ok=false 时 reject，错误信息为中文。
  */
+/**
+ * 取壳里嗅探到的媒体直链（新的在前）。不在壳内时返回空数组，调用方按「拿不到」处理。
+ */
+export async function sniffedMediaUrls(): Promise<string[]> {
+  if (!isShell()) return [];
+  try {
+    const r = await requestShell<{ items?: string[] }>('sniffed-media', {}, 1200);
+    return Array.isArray(r?.items) ? r.items : [];
+  } catch {
+    return [];
+  }
+}
+
 export function requestShell<T = unknown>(type: ShellMessageType, payload?: unknown, timeoutMs = 4000): Promise<T> {
   if (typeof window === 'undefined') {
     return Promise.reject(new Error('当前不在客户端环境，无法与壳通信'));

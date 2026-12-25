@@ -32,6 +32,7 @@ import { PartyPanel } from '@/components/party-panel';
 import type { PartyMedia } from '@/lib/party/protocol';
 import { useToast } from '@/components/toast';
 import { enqueueDownload } from '@/components/download-manager';
+import { sniffedMediaUrls } from '@/lib/shell-bridge';
 import { Icon } from '@/components/icon';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
@@ -402,14 +403,26 @@ function WatchContent() {
           <div className="ml-auto flex items-center gap-2">
             <button
               className="btn-ghost btn-sm"
-              onClick={() => {
+              onClick={async () => {
                 if (!currentUrl) return;
-                enqueueDownload({
-                  url: currentUrl,
-                  // 多集才带集数后缀；单集影片（含电影）文件名就是纯标题
-                  title: `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`,
-                  format: 'MP4',
-                });
+                const title = `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`;
+                let url = currentUrl;
+                /**
+                 * 非直链兜底：小北平台源（flymusics:qq/youku/mgtv/bilibili/qiyi）给的是
+                 * 加密播放页（tyjxbox），真 m3u8 只在那个页面自己的 JS 里取到，服务端拿不到。
+                 * 壳里播放时 WebView 会把这条 m3u8 请求记下来（sniffed-media），
+                 * 这里取最近一条当下载地址 —— 前提是用户已经点过播放。
+                 */
+                if (!/\.(m3u8|mp4|flv)(\?|$)/i.test(url)) {
+                  const sniffed = await sniffedMediaUrls();
+                  const hit = sniffed.find((u) => /\.m3u8(\?|$)/i.test(u)) || sniffed[0];
+                  if (!hit) {
+                    toast('这个源要先播一下：点播放，等画面出来后（约 3 秒）再点「下载本集」', 'info');
+                    return;
+                  }
+                  url = hit;
+                }
+                enqueueDownload({ url, title, format: 'MP4' });
                 // 「已加入下载队列」由 DownloadManager 在真正入队后提示：
                 // 这里先提示的话，用户随后取消保存位置会出现「已加入→已取消」的矛盾
               }}
