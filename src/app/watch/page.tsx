@@ -33,6 +33,7 @@ import type { PartyMedia } from '@/lib/party/protocol';
 import { useToast } from '@/components/toast';
 import { enqueueDownload } from '@/components/download-manager';
 import { sniffedMediaUrls } from '@/lib/shell-bridge';
+import type { SourceConfig } from '@/lib/types';
 import { Icon } from '@/components/icon';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
@@ -211,6 +212,37 @@ function WatchContent() {
   // 这里按「真的在播就往前走」补一个估算时钟：若有时长，到点自动触发连播；
   // 界面上的进度仍以真实时长为准，估算只影响「播完没有」这一判断。
   const isIframeEpisode = /^https:\/\/tyjxbox\.bfmzdx\.cn\/\?url=v2\./.test(currentUrl || '');
+
+  /**
+   * 解析「下载本集」实际要下的地址。
+   *
+   * 小北平台源（flymusics:qq/youku/mgtv/bilibili/qiyi）详情给的是加密播放页
+   * tyjxbox，真 m3u8 只在那个页面的 JS 里 —— 服务端实测返回 567 Access Restricted
+   * （按 IP 拦），所以这条路走不通。但实测同名内容的聚合源 flymusics:main 用**同一个
+   * vodId** 就能直接拿到腾讯 CDN 的 m3u8（231 片、无 EXT-X-KEY、无 BYTERANGE、
+   * 分片 206 可取），于是按顺序兜底：
+   *   1. 本来就是直链 → 直接用；
+   *   2. 平台源 → 用同一个 id 去 flymusics:main 取同一集；
+   *   3. 壳内 WebView 嗅探到的最近一条 m3u8（需要先播放过）。
+   */
+  const resolveDownloadUrl = useCallback(async (): Promise<string | null> => {
+    if (!currentUrl) return null;
+    if (/\.(m3u8|mp4|flv)(\?|$)/i.test(currentUrl)) return currentUrl;
+    const isPlatformFly =
+      !!source?.url?.startsWith('flymusics:') && !/^flymusics:(main|backup)$/.test(source.url);
+    if (isPlatformFly && vodId) {
+      try {
+        const agg = { ...source, url: 'flymusics:main' } as SourceConfig;
+        const d = await api.detail(vodId, agg);
+        const ep = d.episodes?.[currentIndex];
+        if (ep && /\.m3u8(\?|$)/i.test(ep)) return ep;
+      } catch {
+        // 聚合源也拿不到就继续往下兜
+      }
+    }
+    const sniffed = await sniffedMediaUrls();
+    return sniffed.find((u) => /\.m3u8(\?|$)/i.test(u)) || sniffed[0] || null;
+  }, [currentUrl, source, vodId, currentIndex]);
   // 探测到的时长存在这里：playerApiRef 是 ref，时长变化不会触发重渲染，必须另存 state
   const [episodeDuration, setEpisodeDuration] = useState(0);
   useEffect(() => {
@@ -404,25 +436,17 @@ function WatchContent() {
             <button
               className="btn-ghost btn-sm"
               onClick={async () => {
-                if (!currentUrl) return;
-                const title = `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`;
-                let url = currentUrl;
-                /**
-                 * 非直链兜底：小北平台源（flymusics:qq/youku/mgtv/bilibili/qiyi）给的是
-                 * 加密播放页（tyjxbox），真 m3u8 只在那个页面自己的 JS 里取到，服务端拿不到。
-                 * 壳里播放时 WebView 会把这条 m3u8 请求记下来（sniffed-media），
-                 * 这里取最近一条当下载地址 —— 前提是用户已经点过播放。
-                 */
-                if (!/\.(m3u8|mp4|flv)(\?|$)/i.test(url)) {
-                  const sniffed = await sniffedMediaUrls();
-                  const hit = sniffed.find((u) => /\.m3u8(\?|$)/i.test(u)) || sniffed[0];
-                  if (!hit) {
-                    toast('这个源要先播一下：点播放，等画面出来后（约 3 秒）再点「下载本集」', 'info');
-                    return;
-                  }
-                  url = hit;
+                const url = await resolveDownloadUrl();
+                if (!url) {
+                  toast('这个源取不到下载地址：可以先播放几秒再点，或换一个源', 'info');
+                  return;
                 }
-                enqueueDownload({ url, title, format: 'MP4' });
+                enqueueDownload({
+                  url,
+                  // 多集才带集数后缀；单集影片（含电影）文件名就是纯标题
+                  title: `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`,
+                  format: 'MP4',
+                });
                 // 「已加入下载队列」由 DownloadManager 在真正入队后提示：
                 // 这里先提示的话，用户随后取消保存位置会出现「已加入→已取消」的矛盾
               }}
