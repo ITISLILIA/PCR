@@ -56,7 +56,12 @@ export type ShellMessageType =
    * 小北平台源（flymusics:qq/youku/mgtv/bilibili/qiyi）只把真地址交给播放页自己的
    * JS，服务端解析不了，所以「下载本集」在拿到非直链时用这里最近的一条。
    */
-  | 'sniffed-media';
+  | 'sniffed-media'
+  /**
+   * DASH 音视频合并：B站 4K 这类源是 .mpd + 分开的 video/audio 两条流，
+   * web 侧各下成一个 fMP4，壳里用 MediaMuxer 合回一个 MP4（不重新编码）。
+   */
+  | 'media-mux';
 
 export type ShellInboundType = 'shell-response' | 'media-state' | 'tv-back' | 'app-visibility';
 

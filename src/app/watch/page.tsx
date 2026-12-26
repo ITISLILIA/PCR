@@ -32,7 +32,7 @@ import { PartyPanel } from '@/components/party-panel';
 import type { PartyMedia } from '@/lib/party/protocol';
 import { useToast } from '@/components/toast';
 import { enqueueDownload } from '@/components/download-manager';
-import { sniffedMediaUrls } from '@/lib/shell-bridge';
+import { isShell, sniffedMediaUrls } from '@/lib/shell-bridge';
 import type { SourceConfig } from '@/lib/types';
 import { Icon } from '@/components/icon';
 import { useAuth } from '@/components/auth';
@@ -225,9 +225,9 @@ function WatchContent() {
    *   2. 平台源 → 用同一个 id 去 flymusics:main 取同一集；
    *   3. 壳内 WebView 嗅探到的最近一条 m3u8（需要先播放过）。
    */
-  const resolveDownloadUrl = useCallback(async (): Promise<string | null> => {
-    if (!currentUrl) return null;
-    if (/\.(m3u8|mp4|flv)(\?|$)/i.test(currentUrl)) return currentUrl;
+  const resolveDownloadUrl = useCallback(async (): Promise<{ url: string | null; dash: boolean }> => {
+    if (!currentUrl) return { url: null, dash: false };
+    if (/\.(m3u8|mp4|flv)(\?|$)/i.test(currentUrl)) return { url: currentUrl, dash: false };
     const isPlatformFly =
       !!source?.url?.startsWith('flymusics:') && !/^flymusics:(main|backup)$/.test(source.url);
     if (isPlatformFly && vodId) {
@@ -235,19 +235,21 @@ function WatchContent() {
         const agg = { ...source, url: 'flymusics:main' } as SourceConfig;
         const d = await api.detail(vodId, agg);
         const ep = d.episodes?.[currentIndex];
-        if (ep && /\.m3u8(\?|$)/i.test(ep)) return ep;
+        if (ep && /\.m3u8(\?|$)/i.test(ep)) return { url: ep, dash: false };
       } catch {
         // 聚合源也拿不到就继续往下兜
       }
     }
     const sniffed = await sniffedMediaUrls();
-    // 嗅探结果里可能有 .m4s / .ts 这类分片，优先挑播放列表（m3u8），其次 mp4/flv
-    return (
-      sniffed.find((u) => /\.m3u8(\?|$)/i.test(u) || /m3u8/i.test(u)) ||
-      sniffed.find((u) => /\.(mp4|flv)(\?|$)/i.test(u)) ||
-      sniffed[0] ||
-      null
-    );
+    const hls = sniffed.find((u) => /\.m3u8(\?|$)/i.test(u));
+    if (hls) return { url: hls, dash: false };
+    const progressive = sniffed.find((u) => /\.(mp4|flv)(\?|$)/i.test(u));
+    if (progressive) return { url: progressive, dash: false };
+    // B站 4K 这类源走的是 DASH（.mpd + 音视频两路分片）：壳里能下（下载器有 DASH 流程 +
+    // 原生 MediaMuxer 合并），网页版没有原生合并能力，只能提示换源。
+    const mpd = sniffed.find((u) => /\.mpd(\?|$)/i.test(u));
+    if (mpd) return { url: isShell() ? mpd : null, dash: true };
+    return { url: null, dash: false };
   }, [currentUrl, source, vodId, currentIndex]);
   // 探测到的时长存在这里：playerApiRef 是 ref，时长变化不会触发重渲染，必须另存 state
   const [episodeDuration, setEpisodeDuration] = useState(0);
@@ -442,9 +444,14 @@ function WatchContent() {
             <button
               className="btn-ghost btn-sm"
               onClick={async () => {
-                const url = await resolveDownloadUrl();
+                const { url, dash } = await resolveDownloadUrl();
                 if (!url) {
-                  toast('这个源取不到下载地址：可以先播放几秒再点，或换一个源', 'info');
+                  toast(
+                    dash
+                      ? '这个源是 DASH 格式（B站 4K 等），网页版下载不了；请在客户端里下载'
+                      : '这个源取不到下载地址：可以先播放几秒再点，或换一个源',
+                    'info'
+                  );
                   return;
                 }
                 enqueueDownload({

@@ -13,7 +13,8 @@ import {
   type DownloadProgress,
 } from '@/lib/m3u8-downloader';
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
-import { isShell } from '@/lib/shell-bridge';
+import { isShell, requestShell } from '@/lib/shell-bridge';
+import { runDashJob } from '@/lib/dash-downloader';
 import { detectSavingCapability, pickSaveTarget } from '@/lib/download-saver';
 import { Switch } from './settings-shared';
 
@@ -92,7 +93,35 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         void db.downloads.update(entry.id, { finished: p.current, total: p.total, status, updatedAt: now });
       };
 
-      const job = runDownloadJob({
+      /**
+       * DASH（.mpd）：B站 4K 这类源音视频是分开的两条流，HLS 那套流程跑不了。
+       * 走 runDashJob 各下一份，再交给壳里的 MediaMuxer 合并（网页版没有原生合并，直接拒）。
+       */
+      const isDash = /\.mpd(\?|$)/i.test(entry.url);
+      if (isDash && !isShell()) {
+        await updateEntry(entry.id, { status: 'error' });
+        toast('DASH 源只能在客户端内下载', 'error');
+        running.current.delete(entry.id);
+        return;
+      }
+      const job = isDash
+        ? runDashJob({
+            taskId: entry.id,
+            mpdUrl: entry.url,
+            signal: abort.signal,
+            pause,
+            proxy,
+            onProgress,
+          }).then(async ({ videoPath, audioPath }) => {
+            let finalPath = videoPath;
+            if (audioPath) {
+              const outPath = videoPath.replace(/\.mp4$/i, '') + '-merged.mp4';
+              await requestShell('media-mux', { videoPath, audioPath, outPath }, 300000);
+              finalPath = outPath;
+            }
+            await requestShell('download-adopt', { path: finalPath, name: `${entry.title}.mp4` }, 180000);
+          })
+        : runDownloadJob({
         taskId: entry.id,
         url: entry.url,
         title: entry.title,
