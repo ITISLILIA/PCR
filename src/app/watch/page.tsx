@@ -32,7 +32,7 @@ import { PartyPanel } from '@/components/party-panel';
 import type { PartyMedia } from '@/lib/party/protocol';
 import { useToast } from '@/components/toast';
 import { enqueueDownload } from '@/components/download-manager';
-import { isShell, sniffedMediaUrls } from '@/lib/shell-bridge';
+import { getShellPlatform, isShell, sniffedMediaUrls } from '@/lib/shell-bridge';
 import type { SourceConfig } from '@/lib/types';
 import { Icon } from '@/components/icon';
 import { useAuth } from '@/components/auth';
@@ -248,7 +248,11 @@ function WatchContent() {
     // B站 4K 这类源走的是 DASH（.mpd + 音视频两路分片）：壳里能下（下载器有 DASH 流程 +
     // 原生 MediaMuxer 合并），网页版没有原生合并能力，只能提示换源。
     const mpd = sniffed.find((u) => /\.mpd(\?|$)/i.test(u));
-    if (mpd) return { url: isShell() ? mpd : null, dash: true };
+    if (mpd) {
+      // DASH 合并在壳里靠 Android MediaMuxer，目前只有安卓手机壳支持
+      const canDash = isShell() && getShellPlatform() === 'android';
+      return { url: canDash ? mpd : null, dash: true };
+    }
     return { url: null, dash: false };
   }, [currentUrl, source, vodId, currentIndex]);
   // 探测到的时长存在这里：playerApiRef 是 ref，时长变化不会触发重渲染，必须另存 state
@@ -448,7 +452,7 @@ function WatchContent() {
                 if (!url) {
                   toast(
                     dash
-                      ? '这个源是 DASH 格式（B站 4K 等），网页版下载不了；请在客户端里下载'
+                      ? '这个源是 DASH 格式（B站 4K 等），目前仅支持安卓手机客户端下载'
                       : '这个源取不到下载地址：可以先播放几秒再点，或换一个源',
                     'info'
                   );

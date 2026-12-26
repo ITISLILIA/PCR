@@ -2,19 +2,31 @@
  * DASH（.mpd）下载器。
  *
  * 为什么需要：B站 4K 等小北平台源给的是 DASH —— 一个 .mpd 清单 + 分开的
- * video / audio 两条 fMP4 流（实测 罗小黑战记 第1集：3840x2160 视频 61 片、
- * AAC 音频 61 片，走 blbl.flymusics.cn / bili-to5-daili.tehii.top 代理）。
+ * video / audio 两条 fMP4 流（实测 罗小黑战记第1集：3840x2160 视频 61 片、AAC 音频 61 片，
+ * 走 blbl.flymusics.cn / bili-to5-daili.tehii.top 代理）。
  * 原来的下载器只吃 HLS（m3u8），对这种源只能失败，于是「下载本集」点了没反应。
  *
  * 做法：清单自己解析（SegmentList / SegmentTemplate 两种都认），
  * 音视频分别下成两个 fMP4（复用壳内 /api/download/chunk 落盘），
  * 最后交给原生 MediaMuxer 合并（见 ShellProtocol 的 media-mux）。
+ *
+ * 关键：B站 MPD 的 61 个分片共用同一个上游 m4s 文件（不同代理域名轮换），
+ * 靠 Initialization@range / SegmentURL@mediaRange 按字节区间切片 —— 必须把
+ * 区间转成 HTTP Range 请求，否则每一片都会拉回整个 ~99MB 文件。
  */
+
+export interface DashSegment {
+  url: string;
+  /** 字节区间（start-end，含端点），对应 SegmentURL@mediaRange */
+  range?: string;
+}
 
 export interface DashTrack {
   kind: 'video' | 'audio';
   initUrl: string;
-  segmentUrls: string[];
+  /** 初始化段的字节区间，对应 Initialization@range */
+  initRange?: string;
+  segments: DashSegment[];
 }
 
 function absUrl(base: string, u: string): string {
@@ -34,6 +46,11 @@ function all(el: Element | null, tag: string): Element[] {
   const byNs = Array.from(el.getElementsByTagNameNS('*', tag));
   if (byNs.length) return byNs;
   return Array.from(el.getElementsByTagName(tag));
+}
+
+function attr(el: Element | null, name: string): string {
+  const v = el?.getAttribute(name);
+  return v ? v.trim() : '';
 }
 
 /**
@@ -73,32 +90,36 @@ function buildTrack(set: Element, mpdUrl: string): DashTrack | null {
 
   const list = first(set, 'SegmentList');
   if (list) {
-    const initEl = first(list, 'Initialization');
-    const init = initEl?.getAttribute('sourceURL') || first(rep, 'Initialization')?.getAttribute('sourceURL') || '';
-    const segs = all(list, 'SegmentURL')
-      .map((s) => s.getAttribute('media') || '')
-      .filter(Boolean)
-      .map((u) => absUrl(base, u));
-    if (!init || segs.length === 0) return null;
-    return { kind, initUrl: absUrl(base, init), segmentUrls: segs };
+    const initEl = first(list, 'Initialization') || first(rep, 'Initialization');
+    const init = attr(initEl, 'sourceURL');
+    const initRange = attr(initEl, 'range') || undefined;
+    const segments: DashSegment[] = [];
+    for (const s of all(list, 'SegmentURL')) {
+      const media = attr(s, 'media');
+      if (!media) continue;
+      const range = attr(s, 'mediaRange') || attr(s, 'range') || undefined;
+      segments.push({ url: absUrl(base, media), range });
+    }
+    if (!init || segments.length === 0) return null;
+    return { kind, initUrl: absUrl(base, init), initRange, segments };
   }
 
   const tpl = first(set, 'SegmentTemplate');
   if (tpl) {
-    const init = tpl.getAttribute('initialization') || '';
-    const media = tpl.getAttribute('media') || '';
-    const start = Number(tpl.getAttribute('startNumber') || '1');
-    const timescale = Number(tpl.getAttribute('timescale') || '1');
-    const dur = Number(tpl.getAttribute('duration') || '0');
+    const init = attr(tpl, 'initialization');
+    const media = attr(tpl, 'media');
+    const start = Number(attr(tpl, 'startNumber') || '1');
+    const timescale = Number(attr(tpl, 'timescale') || '1');
+    const dur = Number(attr(tpl, 'duration') || '0');
     const periodDur = first(set.parentElement, 'Period')?.getAttribute('duration') || '';
     const totalSec = /PT([\d.]+)S/.exec(periodDur)?.[1] ? Number(/PT([\d.]+)S/.exec(periodDur)![1]) : 0;
     const count = dur > 0 && totalSec > 0 ? Math.ceil((totalSec * timescale) / dur) : 0;
     if (!init || !media || count <= 0) return null;
-    const segs: string[] = [];
+    const segments: DashSegment[] = [];
     for (let i = 0; i < count; i++) {
-      segs.push(absUrl(base, media.replace('$Number$', String(start + i))));
+      segments.push({ url: absUrl(base, media.replace('$Number$', String(start + i))) });
     }
-    return { kind, initUrl: absUrl(base, init), segmentUrls: segs };
+    return { kind, initUrl: absUrl(base, init), segments };
   }
   return null;
 }
@@ -119,12 +140,19 @@ export interface DashJobOptions {
   }) => void;
 }
 
-async function fetchWithRetry(url: string, signal: AbortSignal, proxy: boolean): Promise<ArrayBuffer> {
+async function fetchWithRetry(
+  url: string,
+  range: string | undefined,
+  signal: AbortSignal,
+  proxy: boolean
+): Promise<ArrayBuffer> {
   const target = proxy ? '/api/proxy?url=' + encodeURIComponent(url) : url;
+  const headers: Record<string, string> = { Accept: '*/*' };
+  if (range) headers.Range = 'bytes=' + range;
   let lastErr: unknown;
   for (let i = 0; i < 3; i++) {
     try {
-      const res = await fetch(target, { signal, headers: { Accept: '*/*' } });
+      const res = await fetch(target, { signal, headers });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       return await res.arrayBuffer();
     } catch (e) {
@@ -136,18 +164,57 @@ async function fetchWithRetry(url: string, signal: AbortSignal, proxy: boolean):
   throw lastErr instanceof Error ? lastErr : new Error('分片下载失败');
 }
 
-async function writePart(id: string, name: string, chunks: Uint8Array[], signal: AbortSignal): Promise<string> {
-  const ep = (action: string, extra = '') =>
-    '/api/download/chunk?id=' + encodeURIComponent(id) + '&action=' + action + extra;
-  for (const c of chunks) {
-    if (signal.aborted) throw new Error('已取消');
-    const res = await fetch(ep('write'), { method: 'POST', body: c as unknown as BodyInit });
-    if (!res.ok) throw new Error('写入失败 HTTP ' + res.status);
-  }
-  const fin = await fetch(ep('finish', '&name=' + encodeURIComponent(name)), { method: 'POST' });
-  const j = (await fin.json().catch(() => null)) as { path?: string } | null;
+function chunkEndpoint(id: string, action: string, extra = ''): string {
+  return '/api/download/chunk?id=' + encodeURIComponent(id) + '&action=' + action + extra;
+}
+
+async function appendChunk(id: string, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) throw new Error('已取消');
+  const res = await fetch(chunkEndpoint(id, 'write'), {
+    method: 'POST',
+    body: bytes as unknown as BodyInit,
+  });
+  if (!res.ok) throw new Error('写入失败 HTTP ' + res.status);
+}
+
+async function finishPart(id: string, name: string): Promise<string> {
+  const res = await fetch(chunkEndpoint(id, 'finish', '&name=' + encodeURIComponent(name)), {
+    method: 'POST',
+  });
+  const j = (await res.json().catch(() => null)) as { path?: string } | null;
   if (!j?.path) throw new Error('保存失败');
   return j.path;
+}
+
+/** 边下边写盘，避免把整条 4K 视频（~100MB）全留在 WebView 内存里 */
+async function downloadTrack(
+  track: DashTrack,
+  id: string,
+  name: string,
+  opts: {
+    signal: AbortSignal;
+    pause: { waitIfPaused: () => Promise<void> };
+    proxy: boolean;
+    onSegmentDone: () => void;
+  }
+): Promise<string> {
+  const { signal, pause, proxy, onSegmentDone } = opts;
+  try {
+    const initBuf = await fetchWithRetry(track.initUrl, track.initRange, signal, proxy);
+    await appendChunk(id, new Uint8Array(initBuf), signal);
+    for (const seg of track.segments) {
+      await pause.waitIfPaused();
+      if (signal.aborted) throw new Error('已取消');
+      const buf = await fetchWithRetry(seg.url, seg.range, signal, proxy);
+      await appendChunk(id, new Uint8Array(buf), signal);
+      onSegmentDone();
+    }
+    return await finishPart(id, name);
+  } catch (e) {
+    // 失败/取消时丢掉半成品，别在手机上留一堆 .part
+    await fetch(chunkEndpoint(id, 'abort'), { method: 'POST' }).catch(() => {});
+    throw e;
+  }
 }
 
 /**
@@ -156,31 +223,22 @@ async function writePart(id: string, name: string, chunks: Uint8Array[], signal:
  */
 export async function runDashJob(opts: DashJobOptions): Promise<{ videoPath: string; audioPath?: string; total: number }> {
   const { taskId, mpdUrl, signal, pause, proxy = false, onProgress } = opts;
-  const xml = new TextDecoder().decode(await fetchWithRetry(mpdUrl, signal, proxy));
+  const xml = new TextDecoder().decode(await fetchWithRetry(mpdUrl, undefined, signal, proxy));
   const { video, audio } = parseDashMpd(xml, mpdUrl);
-  const total = video.segmentUrls.length + (audio?.segmentUrls.length ?? 0);
+  const total = video.segments.length + (audio?.segments.length ?? 0);
   let current = 0;
   const emit = (status: 'downloading' | 'done') =>
     onProgress({ current, total, percentage: total > 0 ? Math.round((current / total) * 100) : 0, status });
   emit('downloading');
-
-  const downloadTrack = async (track: DashTrack, id: string, name: string): Promise<string> => {
-    const chunks: Uint8Array[] = [];
-    chunks.push(new Uint8Array(await fetchWithRetry(track.initUrl, signal, proxy)));
+  const onSegmentDone = () => {
     current += 1;
     emit('downloading');
-    for (const u of track.segmentUrls) {
-      await pause.waitIfPaused();
-      if (signal.aborted) throw new Error('已取消');
-      chunks.push(new Uint8Array(await fetchWithRetry(u, signal, proxy)));
-      current += 1;
-      emit('downloading');
-    }
-    return writePart(id, name, chunks, signal);
   };
 
-  const videoPath = await downloadTrack(video, taskId + '-v', 'video.mp4');
-  const audioPath = audio ? await downloadTrack(audio, taskId + '-a', 'audio.mp4') : undefined;
+  const videoPath = await downloadTrack(video, taskId + '-v', 'video.mp4', { signal, pause, proxy, onSegmentDone });
+  const audioPath = audio
+    ? await downloadTrack(audio, taskId + '-a', 'audio.mp4', { signal, pause, proxy, onSegmentDone })
+    : undefined;
   emit('done');
   return { videoPath, audioPath, total };
 }

@@ -13,7 +13,7 @@ import {
   type DownloadProgress,
 } from '@/lib/m3u8-downloader';
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
-import { isShell, requestShell } from '@/lib/shell-bridge';
+import { getShellPlatform, isShell, requestShell } from '@/lib/shell-bridge';
 import { runDashJob } from '@/lib/dash-downloader';
 import { detectSavingCapability, pickSaveTarget } from '@/lib/download-saver';
 import { Switch } from './settings-shared';
@@ -98,9 +98,11 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
        * 走 runDashJob 各下一份，再交给壳里的 MediaMuxer 合并（网页版没有原生合并，直接拒）。
        */
       const isDash = /\.mpd(\?|$)/i.test(entry.url);
-      if (isDash && !isShell()) {
+      // media-mux（MediaMuxer 合并）目前只有安卓手机壳实现；TV / Windows 壳没有，
+      // 提前拒绝，避免白下 100MB+ 分片后才失败
+      if (isDash && (!isShell() || getShellPlatform() !== 'android')) {
         await updateEntry(entry.id, { status: 'error' });
-        toast('DASH 源只能在客户端内下载', 'error');
+        toast('DASH 源目前仅支持安卓手机客户端下载', 'error');
         running.current.delete(entry.id);
         return;
       }
