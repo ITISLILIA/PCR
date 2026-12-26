@@ -68,7 +68,7 @@ export function UpdateNotifier() {
       .then((r) => (r.ok ? r.text() : null))
       .then((t) => {
         const v = (t || '').trim().split(/\s/)[0];
-        if (!v || !/^\d+\.\d+\.\d+$/.test(v)) return;
+        if (!v || !/^\d+\.\d+\.\d+(?:-sp\d+)?$/i.test(v)) return;
         if (compareVersion(v, CLIENT_VERSION) <= 0) return;
         if (v === skipped) return;
         setLatest(v);
@@ -95,7 +95,7 @@ export function UpdateNotifier() {
         .then((r) => (r.ok ? r.text() : null))
         .then((t) => {
           const v = (t || '').trim().split(/\s/)[0];
-          if (!/^\d+\.\d+\.\d+$/.test(v)) return;
+          if (!/^\d+\.\d+\.\d+(?:-sp\d+)?$/i.test(v)) return;
           if (compareVersion(v, CLIENT_VERSION) <= 0) return;
           let skipped = '';
           try {

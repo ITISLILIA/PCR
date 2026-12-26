@@ -156,7 +156,7 @@ export default function VersionPage() {
       .then((r) => (r.ok ? r.text() : null))
       .then((t) => {
         const v = (t || '').trim().split(/\s/)[0];
-        if (v && /^\d+\.\d+\.\d+$/.test(v) && compareVersion(v, CLIENT_VERSION) > 0) {
+        if (v && /^\d+\.\d+\.\d+(?:-sp\d+)?$/i.test(v) && compareVersion(v, CLIENT_VERSION) > 0) {
           setUpdateAvailable({ version: v, downloadUrl: DOWNLOAD_SITE });
         }
       })
