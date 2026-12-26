@@ -241,7 +241,13 @@ function WatchContent() {
       }
     }
     const sniffed = await sniffedMediaUrls();
-    return sniffed.find((u) => /\.m3u8(\?|$)/i.test(u)) || sniffed[0] || null;
+    // 嗅探结果里可能有 .m4s / .ts 这类分片，优先挑播放列表（m3u8），其次 mp4/flv
+    return (
+      sniffed.find((u) => /\.m3u8(\?|$)/i.test(u) || /m3u8/i.test(u)) ||
+      sniffed.find((u) => /\.(mp4|flv)(\?|$)/i.test(u)) ||
+      sniffed[0] ||
+      null
+    );
   }, [currentUrl, source, vodId, currentIndex]);
   // 探测到的时长存在这里：playerApiRef 是 ref，时长变化不会触发重渲染，必须另存 state
   const [episodeDuration, setEpisodeDuration] = useState(0);
